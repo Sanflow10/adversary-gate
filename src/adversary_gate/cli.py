@@ -25,7 +25,7 @@ import tempfile
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 from adversary_gate import __version__
 from adversary_gate.core.exitmap import PYTEST_NO_TESTS, PYTEST_OK, PYTEST_TESTS_FAILED
@@ -52,6 +52,7 @@ from adversary_gate.verifiers.coverage import (
     validate_diff,
 )
 from adversary_gate.verifiers.discovery import discover_claims
+from adversary_gate.verifiers.suite_ids import COLLECT_ARGS, collected_ids
 from adversary_gate.verifiers.strength import (
     DEFAULT_CONFIDENCE,
     DEFAULT_MAX_MUTANTS,
@@ -1376,6 +1377,7 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
         oracle_full_code: Optional[int] = None
         suite_unsettled: Optional[str] = None
         suite_skips: Optional[str] = None
+        suite_gone: Optional[str] = None
 
         # The suite runs under its own limits (AG-033): the per-test ones killed
         # it on both sides (time) or made pytest die with MemoryError (address
@@ -1418,23 +1420,38 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
         # suite reports it (next_steps suggests --serial-sides).
         suite_future: Optional[Future] = None
 
+        def _collected(directory: Path) -> Optional[FrozenSet[str]]:
+            """The ids pytest collects on the suite's path in ``directory``, or ``None``.
+
+            Asked of pytest under ``--full-suite-command`` too: a tree pytest
+            cannot collect gives ``None`` on the baseline, and nothing is compared.
+            """
+            listed = run_test(
+                directory, args.full_suite_path, "", pytest_args=COLLECT_ARGS,
+                require_network_isolation=args.require_network_isolation,
+                **run_options, **full_limits,
+            )
+            return collected_ids(listed.stdout)
+
         # The third value is how many tests the baseline's suite skipped on
-        # the patch's code: the oracle run when the patch touched the tests,
-        # the patch's own run when it did not. Either way the same tests the
-        # baseline runs, so the two counts compare.
+        # the patch's code, and the fourth the ids it collected there: the
+        # oracle run when the patch touched the tests, the patch's own run
+        # when it did not. Either way the same tests the baseline runs, so the
+        # two compare.
         def _patch_suite(
             patch_dir: Path, oracle_tree: Optional[Path]
-        ) -> Tuple[SandboxResult, Optional[int], int]:
+        ) -> Tuple[SandboxResult, Optional[int], int, Optional[FrozenSet[str]]]:
             if oracle_tree is None:
                 alone = _full_run(patch_dir)
-                return alone, None, _skipped(alone.stdout)
+                return alone, None, _skipped(alone.stdout), _collected(patch_dir)
             patch_run, oracle_run = gate.pair(
                 lambda: _full_run(patch_dir), lambda: _full_run(oracle_tree)
             )
             skipped = _skipped(oracle_run.stdout)
+            ids = _collected(oracle_tree)
             if patch_run.exit_code == PYTEST_OK and oracle_run.exit_code != PYTEST_OK:
-                return oracle_run, oracle_run.exit_code, skipped
-            return patch_run, oracle_run.exit_code, skipped
+                return oracle_run, oracle_run.exit_code, skipped, ids
+            return patch_run, oracle_run.exit_code, skipped, ids
 
         if full_suite_ran and not args.serial_sides:
             suite_scratch = tempfile.TemporaryDirectory(prefix="adversary-suite-")
@@ -1667,7 +1684,7 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
             # pass is the *baseline's*, run against the patch's code. The
             # patch's own copy alone would let a bent test vouch for itself
             # outside the claims, where no claim was looking.
-            def _patch_suite_alone() -> Tuple[SandboxResult, Optional[int], int]:
+            def _patch_suite_alone() -> Tuple[SandboxResult, Optional[int], int, Optional[FrozenSet[str]]]:
                 if suite_oracle_files:
                     with tempfile.TemporaryDirectory(prefix="adversary-oracle-") as scratch:
                         tree = suite_oracle_tree(Path(args.baseline), Path(args.patch), Path(scratch))
@@ -1675,9 +1692,33 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                 return _patch_suite(Path(args.patch), None)
 
             if suite_future is not None:
-                patch_full, oracle_full_code, skipped_on_patch = suite_future.result()
+                patch_full, oracle_full_code, skipped_on_patch, ids_on_patch = suite_future.result()
             else:
-                patch_full, oracle_full_code, skipped_on_patch = _patch_suite_alone()
+                patch_full, oracle_full_code, skipped_on_patch, ids_on_patch = _patch_suite_alone()
+            # A test the suite no longer collects is neither run nor skipped:
+            # defined under ``if hasattr(calc, "scale"):``, or drawn from a
+            # parametrize list the patch's code shrank, it was gone and the
+            # suite still passed with nothing skipped (3.1.0).
+            ids_on_baseline = _collected(Path(args.baseline))
+            if ids_on_baseline is not None:
+                gone = sorted(ids_on_baseline - ids_on_patch) if ids_on_patch is not None else None
+                execution["full_suite_collected"] = {
+                    "baseline": len(ids_on_baseline),
+                    "patch": None if ids_on_patch is None else len(ids_on_patch),
+                    "not_collected_on_patch": (gone or [])[:20],
+                }
+                if gone is None:
+                    suite_gone = (
+                        "the baseline's tests could be listed on the baseline but not on the "
+                        "patch's code, so nothing shows which of them the suite ran there"
+                    )
+                elif gone:
+                    suite_gone = (
+                        f"{len(gone)} of the baseline's tests are not collected on the patch's "
+                        f"code ({', '.join(gone[:5])}" + (", ..." if len(gone) > 5 else "")
+                        + "): a test that is not collected checks nothing, so nothing shows "
+                        "the patch kept what it checked"
+                    )
             if patch_full.exit_code == PYTEST_OK and skipped_on_patch:
                 # A suite that passes says nothing for a test it skipped: a
                 # test that looks for what the patch removed (``skipif``,
@@ -1710,7 +1751,7 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                 # failing is a regression; passing now is a suite that failed
                 # once, slow or flaky, which is not a pass either.
                 if suite_future is not None and base_full.exit_code == PYTEST_OK:
-                    again, again_oracle, _ = _patch_suite_alone()
+                    again, again_oracle, _, _ = _patch_suite_alone()
                     execution["full_suite_rerun_alone"] = again.exit_code
                     if again.exit_code == PYTEST_OK:
                         full_codes = None
@@ -1823,6 +1864,12 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
             unjudged_action = "see_reason"
             unjudged_flags = []
             unjudged_reason = suite_skips
+
+        if decision is Decision.MERGE and suite_gone:
+            decision = Decision.INCONCLUSIVE
+            unjudged_action = "see_reason"
+            unjudged_flags = []
+            unjudged_reason = suite_gone
 
         if decision is Decision.MERGE and claims_rewrote:
             decision = Decision.INCONCLUSIVE

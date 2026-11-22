@@ -257,6 +257,7 @@ def _argv(
     command: Optional[str],
     python: Optional[str] = None,
     targets: Optional[Sequence[str]] = None,
+    pytest_args: Sequence[str] = (),
 ) -> List[str]:
     """What actually gets executed: a caller's command, or pytest on a target.
 
@@ -279,7 +280,7 @@ def _argv(
     # addopts first, and a -q there plus the gate's own -q went below the level
     # that prints the count line :func:`_nothing_passed` reads (3.1.0).
     return [python or sys.executable, "-m", "pytest", *chosen, "--verbosity=-1",
-            "-p", "no:cacheprovider"]
+            "-p", "no:cacheprovider", *pytest_args]
 
 
 def _limit_resources(
@@ -412,6 +413,7 @@ def run_test(
     targets: Optional[Sequence[str]] = None,
     writable: Sequence[Path] = (),
     readonly: Sequence[Path] = (),
+    pytest_args: Sequence[str] = (),
 ) -> SandboxResult:
     """Run one test target under resource limits and return raw evidence.
 
@@ -467,7 +469,8 @@ def run_test(
     if env:
         safe_env.update(env)
 
-    argv = _argv(root, test_path, test_id, command, python=python, targets=targets)
+    argv = _argv(root, test_path, test_id, command, python=python, targets=targets,
+                 pytest_args=pytest_args)
     if sandbox == "bwrap":
         # Resolved *before* Popen so a missing binary is a usage error the
         # caller sees, not a run that quietly happened unsandboxed.
@@ -567,9 +570,14 @@ _SUMMARY = re.compile(r"^=* ?\d+ [a-z]+\b.* in \d+(?:\.\d+)?s\b")
 _COLOUR = re.compile(r"\x1b\[[0-9;]*m")
 
 
+def without_colour(text: str) -> str:
+    """``text`` with its colour codes removed."""
+    return _COLOUR.sub("", text)
+
+
 def summary_lines(stdout: str) -> List[str]:
     """pytest's count lines in ``stdout``, colour codes removed."""
-    lines = (_COLOUR.sub("", raw).strip() for raw in stdout.splitlines())
+    lines = (without_colour(raw).strip() for raw in stdout.splitlines())
     return [line for line in lines if _SUMMARY.match(line)]
 
 
