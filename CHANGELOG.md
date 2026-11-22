@@ -34,6 +34,61 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
 
 ## [Unreleased]
 
+### Fixed
+
+Wrong answers, each confirmed on a small repository and each with a test
+that fails without the fix.
+
+- **A project's `addopts` no longer hides pytest's count line.** pytest reads
+  `addopts` before the gate's own options. A `-q` there, added to the gate's
+  `-q`, dropped below the level that prints the count line, and `--color=yes`
+  put colour codes in front of it: every run read as "nothing ran" and the
+  answer was INCONCLUSIVE "no tests collected". The gate now passes
+  `--verbosity=-1` and reads the line with colour codes removed (the skip
+  count of a `--full-suite-command` included). Tests:
+  `test_project_pytest_options.py`.
+- **A diff that writes a move as a rename is refused.** git detects moves by
+  default and writes a file moved unchanged as `rename from` / `rename to`,
+  with no `---`/`+++` pair, so the path it moved to never reached the path
+  policy. The Action and the MCP server already diff with `--no-renames`; a
+  diff passed with `--diff` that still holds a rename or a copy is now a usage
+  error that says how to make it again (the README's recipes already pass
+  `--no-renames`). Tests: `test_diff_moves.py`.
+- **A baseline test the patch's code no longer collects is not a pass.** A
+  test defined under a condition on the code (`if hasattr(calc, "scale"):`, a
+  parametrize list built from it) is neither run nor skipped once the patch
+  removes what it looks for, and the suite still exits 0. The gate now lists
+  the ids pytest collects on both sides, in the full suite and, with the full
+  suite off, in the test files the patch changed or deleted. A baseline id
+  missing on the patch's side is INCONCLUSIVE and named in the reason
+  (`execution.full_suite_collected`, `execution.rewritten_tests_run`). A list
+  that does not match pytest's count line is not read: unreadable on the
+  patch's side only is INCONCLUSIVE, unreadable on the baseline leaves the
+  answer as before. Tests: `test_suite_collected_ids.py`,
+  `test_rewritten_collected_ids.py`.
+- **Skips are compared place by place, not only counted.** A patch that makes
+  one skipped baseline test run and another one skip left the counts equal.
+  The full suite and the rewritten-test run now read pytest's short summary
+  (`-rsx`): a place where more tests skip or xfail on the patch's code than on
+  the baseline is INCONCLUSIVE (`skipped_more_at`). In a file the diff changed
+  a skip is placed by the file alone, since its lines move. When the places
+  do not add up to the count line, the count decides, as in 3.0.18. Tests:
+  `test_suite_skip_sites.py`.
+- **A special case kept in a dict is a branch too.** `return {0: 999}.get(x,
+  x + 1)` has no conditional for a branch mutant to remove, and it merged with
+  no claim passing `0`. A `get`, `setdefault` or `pop` call on a changed line,
+  whose value is used, is now replaced by its default (`get(k)` by `None`);
+  a survivor is a blind spot and the answer is INCONCLUSIVE, like the other
+  branch mutants. Other shapes of the same idea stay open and are listed in
+  `docs/EXECUTION_BOUNDARY.md`. Tests: `test_hidden_branches.py`.
+
+### Changed
+
+- An honest change that reads a dict key no claim has (an environment
+  variable no test sets, a cache no test hits twice) now gets one more
+  required mutant, and INCONCLUSIVE when it survives, as an untested arm of a
+  conditional expression already does. `next_steps` names the line.
+
 ## [3.0.18] — 2026-11-21
 
 Holes found by a read-only review of 3.0.17 against the question "what would
