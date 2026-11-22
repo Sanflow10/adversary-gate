@@ -43,8 +43,7 @@ from adversary_gate.core.types import (
     Outcome,
 )
 from adversary_gate.sandbox.runner import (SandboxResult, build_target, bwrap_available,
-                                           resolve_sandbox, run_test)
-from adversary_gate.sandbox.runner import _SUMMARY as _PYTEST_SUMMARY
+                                           resolve_sandbox, run_test, summary_lines)
 from adversary_gate.verifiers.coverage import (
     UnparseableDiff,
     covered_diff_ratio,
@@ -1196,7 +1195,7 @@ def _skipped(stdout: str) -> int:
     """
     return sum(
         int(count)
-        for line in stdout.splitlines() if _PYTEST_SUMMARY.match(line.strip())
+        for line in summary_lines(stdout)
         for count in re.findall(r"(\d+) (?:skipped|xfailed)\b", line)
     )
 

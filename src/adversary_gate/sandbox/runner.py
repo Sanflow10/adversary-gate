@@ -275,7 +275,10 @@ def _argv(
     if command:
         return ["/bin/sh", "-c", command]
     chosen = list(targets) if targets else [build_target(test_path, test_id)]
-    return [python or sys.executable, "-m", "pytest", *chosen, "-q",
+    # --verbosity sets the level; -q only lowers it. pytest reads the project's
+    # addopts first, and a -q there plus the gate's own -q went below the level
+    # that prints the count line :func:`_nothing_passed` reads (3.1.0).
+    return [python or sys.executable, "-m", "pytest", *chosen, "--verbosity=-1",
             "-p", "no:cacheprovider"]
 
 
@@ -559,6 +562,16 @@ def _detect_resource_death(exit_code: int, stdout: str, stderr: str) -> int:
 #: pytest's closing count line: ``1 passed, 2 skipped in 0.03s``.
 _SUMMARY = re.compile(r"^=* ?\d+ [a-z]+\b.* in \d+(?:\.\d+)?s\b")
 
+#: A colour code. ``--color=yes`` in a project's addopts puts them in front of
+#: the count line, which then matched nothing: every run read as "nothing ran".
+_COLOUR = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def summary_lines(stdout: str) -> List[str]:
+    """pytest's count lines in ``stdout``, colour codes removed."""
+    lines = (_COLOUR.sub("", raw).strip() for raw in stdout.splitlines())
+    return [line for line in lines if _SUMMARY.match(line)]
+
 
 def _nothing_passed(exit_code: int, stdout: str) -> int:
     """Exit 0 with no test that passed is no evidence: 5, *nothing ran*.
@@ -571,7 +584,7 @@ def _nothing_passed(exit_code: int, stdout: str) -> int:
     """
     if exit_code != 0:
         return exit_code
-    lines = [line for line in stdout.splitlines() if _SUMMARY.match(line.strip())]
+    lines = summary_lines(stdout)
     if lines and all("passed" in line for line in lines):
         return exit_code
     return 5
