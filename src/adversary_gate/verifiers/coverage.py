@@ -215,6 +215,10 @@ def changed_lines_from_unified_diff(diff_text: str) -> dict[str, set[int]]:
 
 _BINARY_DIFF = re.compile(r"^Binary files (?P<old>.+?) and (?P<new>.+) differ$")
 
+#: How git writes a move or a copy it detected (``diff.renames``, on by default
+#: since git 2.9). The gate's own diffs pass ``--no-renames`` (3.0.18).
+_MOVE_HEADER = re.compile(r"^(?:rename|copy) (?:from|to) ")
+
 
 def binary_python_diffs(diff_text: str) -> list[str]:
     """Python files whose diff is ``Binary files ... differ`` instead of hunks.
@@ -287,6 +291,15 @@ def validate_diff(diff_text: str) -> dict[str, set[int]]:
     differ": its changes are missing, so refusing is the only honest answer.
     Regenerate the diff with ``git diff --text``.
     """
+    # Every line of a hunk starts with "+", "-", " " or "\", so only a file
+    # header can match.
+    moved = [line for line in _diff_lines(diff_text) if _MOVE_HEADER.match(line)]
+    if moved:
+        raise UnparseableDiff(
+            f"the diff writes a file move as {moved[0]!r}: a file moved unchanged has no "
+            "'--- / +++' pair, so the path it moved to is not in the diff at all; "
+            "re-generate it with 'git diff --no-renames'"
+        )
     files = changed_lines_from_unified_diff(diff_text)
     if not files and "@@" in diff_text:
         raise UnparseableDiff(
