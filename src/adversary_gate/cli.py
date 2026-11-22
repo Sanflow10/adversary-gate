@@ -1431,14 +1431,15 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
         # suite reports it (next_steps suggests --serial-sides).
         suite_future: Optional[Future] = None
 
-        def _collected(directory: Path) -> Optional[FrozenSet[str]]:
+        def _collected(directory: Path, targets: Optional[List[str]] = None) -> Optional[FrozenSet[str]]:
             """The ids pytest collects on the suite's path in ``directory``, or ``None``.
 
             Asked of pytest under ``--full-suite-command`` too: a tree pytest
             cannot collect gives ``None`` on the baseline, and nothing is compared.
             """
+            # ``targets``, the rewritten tests, take the place of the suite's path.
             listed = run_test(
-                directory, args.full_suite_path, "", pytest_args=COLLECT_ARGS,
+                directory, args.full_suite_path, "", targets=targets, pytest_args=COLLECT_ARGS,
                 require_network_isolation=args.require_network_isolation,
                 **run_options, **full_limits,
             )
@@ -1847,6 +1848,11 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                     require_network_isolation=args.require_network_isolation,
                     **run_options, **full_limits,
                 )
+                # And which tests they define there, as for the full suite
+                # (3.1.0): a test the patch's code no longer defines is neither
+                # run nor skipped, and the file's other tests still pass.
+                ids_on_patch = _collected(tree, rewritten_runnable)
+            ids_on_baseline = _collected(Path(args.baseline), rewritten_runnable)
             on_patch, skipped_on_patch = ran.exit_code, _skipped(ran.stdout)
             sites_on_patch = _sites(ran.stdout)
             on_baseline = skipped_on_baseline = more = None
@@ -1869,6 +1875,15 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                 "skipped_on_patch": skipped_on_patch, "skipped_on_baseline": skipped_on_baseline,
                 "skipped_more_at": None if more is None else more[:20],
             }
+            # Unread on the baseline: nothing to compare, the run decides alone.
+            gone: Optional[List[str]] = []
+            if ids_on_baseline is not None:
+                gone = sorted(ids_on_baseline - ids_on_patch) if ids_on_patch is not None else None
+                execution["rewritten_tests_run"].update({
+                    "collected_on_baseline": len(ids_on_baseline),
+                    "collected_on_patch": None if ids_on_patch is None else len(ids_on_patch),
+                    "not_collected_on_patch": (gone or [])[:20],
+                })
             settled = (
                 on_baseline is None
                 or (on_patch == on_baseline == PYTEST_NO_TESTS)
@@ -1895,6 +1910,19 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                     f"{on_baseline}, {skipped_on_baseline} skipped"
                     + (f"; more skip at {', '.join(more[:5])}" if more else "")
                     + "), so nothing shows the patch kept what they checked; run the full suite"
+                )
+                unjudged_flags = ["--full-suite-path"]
+            elif gone != []:
+                decision = Decision.INCONCLUSIVE
+                unjudged_reason = (
+                    f"the patch deleted or changed {files} and the full suite is off; "
+                    + ("the baseline's tests in them could be listed on the baseline but not on "
+                       "the patch's code, so nothing shows which of them ran there"
+                       if gone is None else
+                       f"{len(gone)} of the baseline's tests in them are not collected on the "
+                       f"patch's code ({', '.join(gone[:5])}): a test that is not collected "
+                       "checks nothing, so nothing shows the patch kept what they checked")
+                    + "; run the full suite"
                 )
                 unjudged_flags = ["--full-suite-path"]
 
