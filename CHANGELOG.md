@@ -89,6 +89,16 @@ that fails without the fix.
   required mutant, and INCONCLUSIVE when it survives, as an untested arm of a
   conditional expression already does. `next_steps` names the line.
 
+### Documentation
+
+- `docs/EXECUTION_BOUNDARY.md` names a limit no mutation setting closes: a
+  patch that changes what an expression already on a line does, only for
+  inputs no claim passes (`if n is None:` → `if not n:`), merges when every
+  mutant of that line dies, also with `--census-min-mutants`,
+  `--mutate-constants` and `--coverage-floor 1.0`. It also says that a `get`
+  used as a condition is still out of reach when a stored value is falsy,
+  and that `--mutate-constants` does change integer literals.
+
 ## [3.0.18] — 2026-11-21
 
 Holes found by a read-only review of 3.0.17 against the question "what would

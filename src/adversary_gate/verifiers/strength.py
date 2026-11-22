@@ -1329,7 +1329,7 @@ def _branch_sites(source: str, edited: set) -> Dict[int, List[Mutation]]:
     lines = source.split("\n")
     found: List[Tuple[int, Mutation]] = []
     # A special case can sit in data too: ``{0: 999}.get(x, x + 1)`` has no
-    # conditional, and the gate never changes a literal. The lookup is
+    # conditional, and by default the gate changes no literal. The lookup is
     # replaced by its default, which survives when no claim looks up a key
     # that is there. A call whose value is thrown away (``kwargs.pop("t",
     # None)`` on its own line) is left out: no value of it reaches a claim.

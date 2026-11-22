@@ -17,7 +17,7 @@ branch the tests may never take, first in its line's queue: it survives
 exactly when no test takes that branch.
 
 3.1.0: a special case kept in a dict, ``return {0: 999}.get(x, x + 1)``, has
-no conditional to remove, and the gate never changes a literal; it still
+no conditional to remove, and by default the gate changes no literal; it still
 merged on 3.0.18 with every flag at its default. A ``get``, ``setdefault`` or
 ``pop`` with a default is now replaced by that default (``get(k)`` by
 ``None``), which survives when no claim looks up a key that is there.
