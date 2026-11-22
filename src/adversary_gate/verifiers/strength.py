@@ -1295,6 +1295,12 @@ def _char_col(lines: List[str], row: int, byte_col: int) -> int:
     return len(lines[row - 1].encode("utf-8")[:byte_col].decode("utf-8", errors="ignore"))
 
 
+#: Dict methods whose default stands for the key not being there (3.1.0): the
+#: name and how many positional arguments a call of it with a default takes.
+#: ``pop(k)`` is left out, its other branch is an exception, not a value.
+_LOOKUPS = {"get": (1, 2), "setdefault": (1, 2), "pop": (2,)}
+
+
 def _branch_sites(source: str, edited: set) -> Dict[int, List[Mutation]]:
     """Sites that take away a branch line coverage cannot see.
 
@@ -1322,6 +1328,12 @@ def _branch_sites(source: str, edited: set) -> Dict[int, List[Mutation]]:
         return {}
     lines = source.split("\n")
     found: List[Tuple[int, Mutation]] = []
+    # A special case can sit in data too: ``{0: 999}.get(x, x + 1)`` has no
+    # conditional, and the gate never changes a literal. The lookup is
+    # replaced by its default, which survives when no claim looks up a key
+    # that is there. A call whose value is thrown away (``kwargs.pop("t",
+    # None)`` on its own line) is left out: no value of it reaches a claim.
+    discarded = {id(stmt.value) for stmt in ast.walk(tree) if isinstance(stmt, ast.Expr)}
 
     def where(node: ast.AST) -> Tuple[Tuple[int, int], Tuple[int, int]]:
         return ((node.lineno, _char_col(lines, node.lineno, node.col_offset)),
@@ -1351,6 +1363,13 @@ def _branch_sites(source: str, edited: set) -> Dict[int, List[Mutation]]:
                     add(depth, start, end, f"({text(kept, kept)})")
             else:
                 add(depth, start, end, f"({text(node.values[0], node.values[-2])})")
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+              and node.func.attr in _LOOKUPS and len(node.args) in _LOOKUPS[node.func.attr]
+              and not node.keywords and not any(isinstance(arg, ast.Starred) for arg in node.args)
+              and id(node) not in discarded
+              and set(range(node.lineno, node.end_lineno + 1)) & edited):
+            default = node.args[1:]
+            add(depth, *where(node), f"({text(default[0], default[0])})" if default else "(None)")
         elif isinstance(node, ast.If) and node.body and node.body[0].lineno == node.test.end_lineno:
             if {node.lineno, node.test.end_lineno} & edited:
                 add(depth, *where(node.test), "False")
