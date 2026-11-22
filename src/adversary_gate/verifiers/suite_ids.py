@@ -13,12 +13,18 @@ pytest prints the ids from inside the run, where the patch's code runs too
 and could change them, as it could the exit code: they are read with the trust
 the exit code already has. A list that disagrees with pytest's own count line,
 or repeats an id, is not read at all.
+
+The same goes for which tests skipped. Comparing how many skip on each side
+let a patch trade one for another: a test that skipped on the baseline runs
+on the patch's code while another stops running, and the counts match. The
+short summary says where each skip happened; one that does not add up to the
+count line leaves the count to decide, as before.
 """
 
 from __future__ import annotations
 
 import re
-from typing import FrozenSet, Optional
+from typing import AbstractSet, Dict, FrozenSet, List, Mapping, Optional
 
 from adversary_gate.sandbox.runner import without_colour
 
@@ -28,6 +34,17 @@ _COLLECTED = re.compile(r"^=* ?(?:(?P<count>\d+)(?:/\d+)? tests? collected|no te
 
 #: The options a collection run adds to the gate's own pytest command line.
 COLLECT_ARGS = ("--collect-only",)
+
+#: The short summary's letters for a suite run: the skips and the xfails, the
+#: two the count of skips adds up. ``-r`` takes the last value given, so a
+#: project's own ``-ra`` is replaced, in a run whose output only the gate reads.
+SKIP_REPORT_ARGS = ("-rsx",)
+
+#: ``SKIPPED [2] tests/test_a.py:6: reason``: pytest folds the skips by place
+#: and reason. A module skipped at import can come without the line.
+_SKIP_LINE = re.compile(r"^SKIPPED \[(?P<count>\d+)\] (?P<path>[^:]+)(?::(?P<line>\d+))?: ")
+#: ``XFAIL tests/test_a.py::test_x - reason``, one line per test.
+_XFAIL_LINE = re.compile(r"^XFAIL (?P<id>.+?)(?: - .*)?$")
 
 
 def collected_ids(stdout: str) -> Optional[FrozenSet[str]]:
@@ -45,3 +62,33 @@ def collected_ids(stdout: str) -> Optional[FrozenSet[str]]:
     if len(ids) != expected or len(set(ids)) != len(ids):
         return None
     return frozenset(ids)
+
+
+def skip_sites(stdout: str, total: int, by_file: AbstractSet[str]) -> Optional[Dict[str, int]]:
+    """How many tests skipped or xfailed at each place, or ``None``."""
+    # A place is ``path:line`` for a skip and the node id for an xfail. A file
+    # in ``by_file`` is one the patch changed: its lines do not match from one
+    # side to the other, so a skip there is placed by the file alone. ``None``
+    # when the places do not add up to ``total``, the figure of the count line.
+    sites: Dict[str, int] = {}
+    for raw in stdout.splitlines():
+        line = without_colour(raw)
+        skip = _SKIP_LINE.match(line)
+        xfail = _XFAIL_LINE.match(line)
+        if skip:
+            path, number = skip.group("path"), skip.group("line")
+            place = path if path in by_file or number is None else f"{path}:{number}"
+            count = int(skip.group("count"))
+        elif xfail:
+            place, count = xfail.group("id"), 1
+        else:
+            continue
+        sites[place] = sites.get(place, 0) + count
+    if sum(sites.values()) != total:
+        return None
+    return sites
+
+
+def skipped_more(on_patch: Mapping[str, int], on_baseline: Mapping[str, int]) -> List[str]:
+    """The places where more tests skip on the patch's code than on the baseline."""
+    return sorted(place for place, count in on_patch.items() if count > on_baseline.get(place, 0))
