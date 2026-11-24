@@ -32,8 +32,13 @@ from adversary_gate.sandbox.runner import run_test
 #: As in the MCP's pass: a whole suite's data file outgrows the per-test 16 MiB.
 _FILE_BYTES = 4 * 1024 * 1024 * 1024
 
-#: What a test run leaves behind on its own; never what the gate judges.
-_SCRATCH_DIRS = frozenset({".git", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"})
+#: Never walked: the evidence was taken from it before the pass.
+_WALK_SKIP = frozenset({".git"})
+#: Rewritten by pytest itself and never read by the gate's runs: bytecode comes
+#: from the gate's own cache, and every copy of a tree skips ``.pytest_cache``.
+#: Not ``.mypy_cache`` or ``.ruff_cache``: the copies keep them, and a file a
+#: test wrote there reached the gate's runs and MERGE (3.1.0).
+_SCRATCH_DIRS = frozenset({"__pycache__", ".pytest_cache"})
 #: A new file with one of these names can change what the gate's runs do.
 _JUDGED_SUFFIXES = (".py", ".pth", ".cfg", ".ini", ".toml")
 
@@ -44,7 +49,7 @@ def _snapshot(repo: Path) -> Dict[str, str]:
     # bytes no commit holds. Every file and its hash, before and after.
     files: Dict[str, str] = {}
     for top, dirs, names in os.walk(repo):
-        dirs[:] = [d for d in dirs if d not in _SCRATCH_DIRS]
+        dirs[:] = [d for d in dirs if d not in _WALK_SKIP]
         # A link to a directory is listed with the directories and never
         # walked into: recorded as a link, or a new ``golden -> elsewhere``
         # would bring in files no snapshot saw.
@@ -62,7 +67,7 @@ def _snapshot(repo: Path) -> Dict[str, str]:
 def _rewritten(before: Dict[str, str], after: Dict[str, str]) -> List[str]:
     changed = [rel for rel, digest in before.items() if after.get(rel) != digest]
     added = [rel for rel in after if rel not in before and rel.endswith(_JUDGED_SUFFIXES)]
-    return sorted(changed + added)
+    return sorted(rel for rel in changed + added if not _SCRATCH_DIRS.intersection(rel.split("/")))
 
 
 def _remove_written(repo: Path, before: Dict[str, str], after: Dict[str, str]) -> List[str]:
