@@ -346,7 +346,10 @@ invented. `coverage-command` defaults to `coverage run -m pytest` + `coverage js
 (with per-test contexts when claims are discovered), and `coverage` in it is
 coverage.py on *your* interpreter — installed beside it, not into it, when it
 is missing. Override it to point at your own suite, or pass `coverage-json` to
-supply the artefact yourself.
+supply the artefact yourself. It runs in the checkout the gate then judges, so
+any file it writes there (a log, a lock file, `.coverage`) is deleted before the
+gate starts and listed in the step's log: the gate judges what the commit
+holds. A test that needs a generated file must create it itself.
 
 **Everything it derived is plain `git` and coverage.py you could run by hand.** When
 you would rather assemble it yourself — a monorepo, a generated diff, coverage
