@@ -45,6 +45,10 @@ def _snapshot(repo: Path) -> Dict[str, str]:
     files: Dict[str, str] = {}
     for top, dirs, names in os.walk(repo):
         dirs[:] = [d for d in dirs if d not in _SCRATCH_DIRS]
+        # A link to a directory is listed with the directories and never
+        # walked into: recorded as a link, or a new ``golden -> elsewhere``
+        # would bring in files no snapshot saw.
+        names = names + [d for d in dirs if Path(top, d).is_symlink()]
         for name in names:
             path = Path(top, name)
             rel = path.relative_to(repo).as_posix()
@@ -59,6 +63,18 @@ def _rewritten(before: Dict[str, str], after: Dict[str, str]) -> List[str]:
     changed = [rel for rel, digest in before.items() if after.get(rel) != digest]
     added = [rel for rel in after if rel not in before and rel.endswith(_JUDGED_SUFFIXES)]
     return sorted(changed + added)
+
+
+def _remove_written(repo: Path, before: Dict[str, str], after: Dict[str, str]) -> List[str]:
+    """Delete every file the pass created; return their paths."""
+    # Until 3.1.0 any other new file stayed in place: a test that wrote
+    # ``golden/expected.json`` here made the gate judge a test checking
+    # against what the patch's own code produced, a file no diff names, and
+    # reached MERGE (3.1.0). The gate judges what the commit holds.
+    written = sorted(rel for rel in after if rel not in before)
+    for rel in written:
+        (repo / rel).unlink()
+    return written
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -111,12 +127,18 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 4
     sys.stdout.write(run.stdout)
     sys.stderr.write(run.stderr)
-    rewritten = _rewritten(before, _snapshot(args.repo))
+    after = _snapshot(args.repo)
+    rewritten = _rewritten(before, after)
     if rewritten:
         shown = ", ".join(rewritten[:3]) + (f" (+{len(rewritten) - 3} more)" if len(rewritten) > 3 else "")
         print(f"adversary-gate: coverage-command changed the tree the gate judges ({shown}); "
               "the diff no longer describes it", file=sys.stderr)
         return 4
+    written = _remove_written(args.repo, before, after)
+    if written:
+        shown = ", ".join(written[:3]) + (f" (+{len(written) - 3} more)" if len(written) > 3 else "")
+        print(f"adversary-gate: removed {len(written)} file(s) coverage-command wrote "
+              f"into the repository ({shown})", file=sys.stderr)
     if run.timed_out:
         print(f"adversary-gate: coverage-command ran past {args.timeout} s", file=sys.stderr)
         return 4
