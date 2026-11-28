@@ -82,7 +82,7 @@ def _remove_written(repo: Path, before: Dict[str, str], after: Dict[str, str]) -
 
 
 def _warn_unsandboxed(why: str) -> None:
-    """Say that the patch's tests run with no sandbox, in the job's log too."""
+    # Say that the patch's tests run with no sandbox, in the job's log too.
     text = (f"the coverage pass runs the patch's tests with no sandbox ({why}): they can "
             "write anything this user can, the gate's install and its evidence included; "
             "trust the decision only for a trusted patch or inside a sandbox of your own")
