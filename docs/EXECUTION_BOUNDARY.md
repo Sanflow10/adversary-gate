@@ -40,6 +40,10 @@ If `bwrap` is missing the gate **refuses to start** (exit 3) rather than quietly
 
 **What it is still not.** There is no seccomp profile, the repository itself is writable, and the kernel is the host's: a kernel bug is reachable from inside. Outside the repository, the guest sees only the read-only system tree, the interpreter's prefix, and the user site-packages and scripts directory (not the rest of `~/.local`). It contains casual and opportunistic damage; it is not a defence against code whose purpose is to escape. For that, and for anything where a compromise would matter, use the outer sandbox below — this flag is for the case where you *have no infrastructure and the patch is probably fine*, not the case where the patch is known hostile.
 
+**With no sandbox, the evidence is the patch's to write.** Under `--sandbox none`, and under `auto` where bubblewrap cannot run, the patch's tests run as the user that runs the gate. In the Action's coverage pass that means they can rewrite the baseline, the diff and the coverage report the gate is about to read, and the gate's own install. The decision is then only as trustworthy as the patch: use it for a patch you already trust, or inside a sandbox of your own (below). The coverage pass prints a warning when it runs this way. On GitHub's hosted Ubuntu runners `auto` finds bubblewrap and runs under it.
+
+Under bwrap the coverage pass also mounts the repository's `.git` read-only: the patch's tests have no business there, and a hook or a `core.fsmonitor` written into it would run the next time anything calls git on the workspace, outside the sandbox.
+
 `--require-network-isolation` now has something real to point at: under `--sandbox bwrap` the network genuinely is gone, so `ADVERSARY_NETWORK_ISOLATED=1` becomes a statement you can make honestly instead of a wish. Outside bwrap it remains a **declaration, not a mechanism** — an assertion by *you* about *your* environment, which the tool cannot verify about itself.
 
 ### What no mode of this tool provides
@@ -79,6 +83,8 @@ Two limits that no runner setting closes, written down so nobody has to discover
 - **Code can detect that it is under test.** `if "pytest" in sys.modules:` (or a check on the environment, the call stack, the clock) lets a module behave in the test run and misbehave in production. Mutation testing does not help when the branch that matters is the one the tests never take.
 
 Both are deliberate deception, not accidents, and both are reasons `MERGE` means *"permission for a human to look"*, never *"ship it"*.
+
+- **Code no claim exercises is not judged.** The gate checks what the claims and the mutants show about the changed lines. It does not look for a backdoor, a trojan or a dependency that does something else on install; one inside the lines the coverage floor tolerates as unrun, or behind an input no claim passes (above), can still be `MERGE`. Review the diff.
 
 Two more that the branch mutants narrow but do not close, measured on the case they were built for:
 

@@ -435,10 +435,13 @@ runs:
 
         # The patch's tests run here, before the gate, so under the gate's
         # boundary: the sandbox input, the minimal environment plus pass-env
-        # and env, no limit but wall clock, and one writable directory outside
-        # the repository -- not $OUT, which holds the baseline and the gate's
-        # own install. Until 3.0.7 this was a bare `bash -c` with the job's
-        # whole environment. `coverage` in the command is the project's
+        # and env, and no limit but wall clock. Under bwrap one directory
+        # outside the repository is writable -- not $OUT, which holds the
+        # baseline and the gate's own install -- and .git is read-only. With
+        # no sandbox (sandbox: none, or auto where bubblewrap cannot run) the
+        # tests can write anything the job can, $OUT included, and the pass
+        # says so in a warning. Until 3.0.7 this was a bare `bash -c` with the
+        # job's whole environment. `coverage` in the command is the project's
         # interpreter running coverage.py (the tools directory comes first on
         # PATH).
         PASS=(--repo "${GITHUB_WORKSPACE}" --out-dir "$OUT/coverage-pass"

@@ -81,6 +81,16 @@ that fails without the fix.
   a survivor is a blind spot and the answer is INCONCLUSIVE, like the other
   branch mutants. Other shapes of the same idea stay open and are listed in
   `docs/EXECUTION_BOUNDARY.md`. Tests: `test_hidden_branches.py`.
+- **The coverage pass leaves nothing in the repository.** A file the patch's
+  tests created while coverage was measured stayed in the workspace, and the
+  gate's runs read it as part of the patch although no diff names it. Every
+  file the pass creates is now removed before the gate starts, and the log
+  lists them. Tests: `test_coverage_pass_cleanup.py`.
+- **`scripts/prepare_evidence.sh` measures coverage through the same pass.**
+  It ran the coverage command in the workspace with the caller's whole
+  environment and left what the tests wrote in place. It now runs it through
+  the gate's coverage pass, as the Action does. Tests:
+  `scripts/test_prepare_evidence.sh`.
 
 ### Changed
 
@@ -88,6 +98,23 @@ that fails without the fix.
   variable no test sets, a cache no test hits twice) now gets one more
   required mutant, and INCONCLUSIVE when it survives, as an untested arm of a
   conditional expression already does. `next_steps` names the line.
+- `scripts/prepare_evidence.sh` runs the coverage command under the gate's
+  sandbox (new `--sandbox`, default `auto`) and minimal environment, on the
+  interpreter `--python` names (default: `python3` on `PATH`). A command that
+  relied on the caller's environment, or on the network, needs `--skip-coverage`
+  and a report of its own.
+- The coverage pass mounts the repository's `.git` read-only under bwrap,
+  refuses an `--out-dir` inside `--repo` (exit 3; the report would have been
+  removed with the rest), and warns, in the job log too, when it runs with no
+  sandbox.
+- A patch that changes source and also edits or deletes a test the baseline
+  shipped is INCONCLUSIVE, not MERGE, with `human_review_test_edit` naming the
+  file. Since 3.0.18 that held only for a patch that changed no source line,
+  but the mutants break the source, never the rewritten test, so what the
+  patch's copy checks was not measured either way. An honest fix that also
+  edits an old test now goes to a person. A new test file, or new test
+  functions added at the end of a baseline test file, still merge. Tests:
+  `test_rewritten_with_source.py`.
 
 ### Documentation
 
@@ -98,6 +125,11 @@ that fails without the fix.
   `--mutate-constants` and `--coverage-floor 1.0`. It also says that a `get`
   used as a condition is still out of reach when a stored value is falsy,
   and that `--mutate-constants` does change integer literals.
+- `docs/EXECUTION_BOUNDARY.md` says what running with no sandbox costs: the
+  patch's tests can rewrite the evidence and the gate's install, so the
+  decision is only as trustworthy as the patch. It also says that the gate
+  does not look for backdoors, and that `MERGE` does not replace reviewing
+  the diff.
 
 ## [3.0.18] — 2026-11-21
 

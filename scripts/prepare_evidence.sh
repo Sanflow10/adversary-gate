@@ -15,7 +15,14 @@
 #   scripts/prepare_evidence.sh --base-sha <ref> \
 #       --baseline-dir <dir> --diff-file <file> \
 #       [--coverage-file <file>] [--coverage-command <cmd>] \
-#       [--workspace <dir>] [--skip-coverage]
+#       [--workspace <dir>] [--skip-coverage] \
+#       [--python <interpreter>] [--sandbox auto|bwrap|none]
+#
+# The coverage command runs the patch's tests through the gate's coverage
+# pass, as the Action does: --sandbox (default auto), a minimal environment,
+# and every file the run leaves in the workspace removed. --python is the
+# interpreter that runs them (default: python3 on PATH); the gate itself is
+# imported from this checkout's src/ or, failing that, from python3.
 set -euo pipefail
 
 readonly EXIT_USAGE=3
@@ -34,6 +41,8 @@ COVERAGE_FILE=""
 COVERAGE_CMD=""
 WORKSPACE="$PWD"
 SKIP_COVERAGE=0
+PROJECT_PYTHON=""
+SANDBOX="auto"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -44,7 +53,9 @@ while [ $# -gt 0 ]; do
     --coverage-command) COVERAGE_CMD="${2:?--coverage-command needs a value}"; shift 2 ;;
     --workspace)       WORKSPACE="${2:?--workspace needs a value}"; shift 2 ;;
     --skip-coverage)   SKIP_COVERAGE=1; shift ;;
-    -h|--help)         sed -n '2,20p' "$0"; exit 0 ;;
+    --python)          PROJECT_PYTHON="${2:?--python needs a value}"; shift 2 ;;
+    --sandbox)         SANDBOX="${2:?--sandbox needs a value}"; shift 2 ;;
+    -h|--help)         sed -n '2,27p' "$0"; exit 0 ;;
     *)                 die "$EXIT_USAGE" "unknown argument: $1" ;;
   esac
 done
@@ -164,10 +175,43 @@ if [ "$SKIP_COVERAGE" -eq 0 ]; then
     # file and the report read another -- "No data to report" (3.0.3).
     COVERAGE_CMD='coverage run -m pytest || true; coverage json --ignore-errors -o "$COVERAGE_JSON"'
   fi
-  if ! ( cd "$WORKSPACE" && COVERAGE_JSON="$COVERAGE_FILE" bash -c "$COVERAGE_CMD" ); then
+  # Through the gate's coverage pass, not a bare `bash -c` in the workspace
+  # with the caller's whole environment (until 3.1.0): a file a test wrote
+  # into the workspace stayed there for the gate to judge as the patch. The
+  # pass starts from a directory of its own, so a package in the workspace
+  # cannot stand in for it, and writes the report outside the workspace.
+  case "$COVERAGE_FILE" in /*) ;; *) COVERAGE_FILE="$PWD/$COVERAGE_FILE" ;; esac
+  WORKSPACE_ABS="$(cd "$WORKSPACE" && pwd)"
+  if [ -z "$PROJECT_PYTHON" ]; then
+    PROJECT_PYTHON="$(command -v python3 || true)"
+  fi
+  [ -n "$PROJECT_PYTHON" ] || die "$EXIT_ENV" "no python3 on PATH to run the tests; pass --python"
+  case "$PROJECT_PYTHON" in /*) ;; */*) PROJECT_PYTHON="$PWD/$PROJECT_PYTHON" ;; esac
+  GATE_SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/src"
+  PASS_DIR="$(mktemp -d)"
+  mkdir -p "$PASS_DIR/cwd" "$PASS_DIR/tools/bin"
+  printf '#!/usr/bin/env bash\nexec %q -m coverage "$@"\n' "$PROJECT_PYTHON" > "$PASS_DIR/tools/bin/coverage"
+  chmod +x "$PASS_DIR/tools/bin/coverage"
+  PASS_PATH="${PYTHONPATH:-}"
+  if [ -d "$GATE_SRC/adversary_gate" ]; then
+    PASS_PATH="$GATE_SRC${PASS_PATH:+:$PASS_PATH}"
+  fi
+  PASS_EXIT=0
+  ( cd "$PASS_DIR/cwd" && PYTHONPATH="$PASS_PATH" python3 -m adversary_gate.integrations.coverage_pass \
+      --repo "$WORKSPACE_ABS" --out-dir "$PASS_DIR/out" --command "$COVERAGE_CMD" \
+      --tools-bin "$PASS_DIR/tools/bin" --python "$PROJECT_PYTHON" \
+      --set "ADVERSARY_PYTHON=$PROJECT_PYTHON" --sandbox "$SANDBOX" ) || PASS_EXIT=$?
+  REPORTED=0
+  if [ -s "$PASS_DIR/out/coverage.json" ]; then REPORTED=1; fi
+  if [ "$REPORTED" -eq 1 ] && [ "$PASS_EXIT" -eq 0 ]; then
+    mkdir -p "$(dirname "$COVERAGE_FILE")"
+    cp "$PASS_DIR/out/coverage.json" "$COVERAGE_FILE"
+  fi
+  rm -rf "$PASS_DIR"
+  if [ "$PASS_EXIT" -ne 0 ] && [ "$REPORTED" -eq 1 ]; then
     die "$EXIT_ENV" "coverage-command failed in $WORKSPACE"
   fi
-  if [ ! -s "$COVERAGE_FILE" ]; then
+  if [ "$PASS_EXIT" -ne 0 ]; then
     die "$EXIT_ENV" \
 "coverage-command did not produce a non-empty file at:
   $COVERAGE_FILE
@@ -176,7 +220,8 @@ The gate needs a coverage.py JSON report -- the shape 'coverage json' writes:
 a mapping of {path: {executed_lines: [...]}}. Without it there is no diff
 coverage to measure and the decision would be INCONCLUSIVE for a reason that
 has nothing to do with the patch. Pass --coverage-file/--coverage-command, or
---skip-coverage and hand the artefacts to the gate yourself."
+--skip-coverage and hand the artefacts to the gate yourself. The coverage
+pass's own message, above, says what went wrong."
   fi
 fi
 

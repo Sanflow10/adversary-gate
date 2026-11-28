@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from adversary_gate.cli import _run_environment
-from adversary_gate.sandbox.runner import run_test
+from adversary_gate.sandbox.runner import resolve_sandbox, run_test
 
 #: As in the MCP's pass: a whole suite's data file outgrows the per-test 16 MiB.
 _FILE_BYTES = 4 * 1024 * 1024 * 1024
@@ -72,14 +72,23 @@ def _rewritten(before: Dict[str, str], after: Dict[str, str]) -> List[str]:
 
 def _remove_written(repo: Path, before: Dict[str, str], after: Dict[str, str]) -> List[str]:
     """Delete every file the pass created; return their paths."""
-    # Until 3.1.0 any other new file stayed in place: a test that wrote
-    # ``golden/expected.json`` here made the gate judge a test checking
-    # against what the patch's own code produced, a file no diff names, and
-    # reached MERGE (3.1.0). The gate judges what the commit holds.
+    # Until 3.1.0 any other new file stayed in place, and the gate's runs
+    # read it as part of the patch although no diff names it. The gate
+    # judges what the commit holds.
     written = sorted(rel for rel in after if rel not in before)
     for rel in written:
         (repo / rel).unlink()
     return written
+
+
+def _warn_unsandboxed(why: str) -> None:
+    """Say that the patch's tests run with no sandbox, in the job's log too."""
+    text = (f"the coverage pass runs the patch's tests with no sandbox ({why}): they can "
+            "write anything this user can, the gate's install and its evidence included; "
+            "trust the decision only for a trusted patch or inside a sandbox of your own")
+    print(f"adversary-gate: warning: {text}", file=sys.stderr)
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        print(f"::warning title=AdversaryGate::{text}")
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -108,6 +117,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"adversary-gate: {exc}", file=sys.stderr)
         return 3
     out = args.out_dir.resolve()
+    if out.is_relative_to(args.repo.resolve()):
+        # Everything the pass finds new in the repository is removed, the
+        # report with it (3.1.0).
+        print(f"adversary-gate: --out-dir must be outside --repo: {out}", file=sys.stderr)
+        return 3
     out.mkdir(parents=True, exist_ok=False)
     report = out / "coverage.json"
     for raw in args.set:
@@ -118,10 +132,19 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.tools_bin is not None:
         env["PATH"] = f"{args.tools_bin}:{env.get('PATH', '/usr/bin:/bin')}"
         readonly.append(args.tools_bin.parent)
+    sandbox, why = resolve_sandbox(args.sandbox, args.python)
+    if sandbox == "none":
+        _warn_unsandboxed(why or "no sandbox was asked for")
+    git_dir = args.repo.resolve() / ".git"
+    if git_dir.exists() and not git_dir.is_symlink():
+        # The snapshot skips .git, and git runs what its config and hooks
+        # name after the pass, outside any sandbox (3.1.0). Only bwrap reads
+        # the read-only list.
+        readonly.append(git_dir)
 
     before = _snapshot(args.repo)
     try:
-        run = run_test(args.repo, "", command=args.command, sandbox=args.sandbox,
+        run = run_test(args.repo, "", command=args.command, sandbox=sandbox,
                        python=args.python, env=env, timeout_seconds=args.timeout,
                        cpu_seconds=None, mem_bytes=None, file_bytes=_FILE_BYTES,
                        open_files=4096, writable=[out], readonly=readonly,

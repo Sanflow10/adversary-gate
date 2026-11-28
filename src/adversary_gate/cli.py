@@ -538,8 +538,9 @@ def _next_steps(decision, verdicts, full_codes, args, *, coverage_ratio, mutatio
         return steps
     for path in (mutation or {}).get("rewritten_tests_unmeasured", []) or []:
         steps.append({"action": "human_review_test_edit", "file": path,
-                      "why": "the patch changed only tests the baseline shipped; a person "
-                             "checks that they still test what they did"})
+                      "why": ("the patch changed tests the baseline shipped" if mutation.get("changed_files")
+                              else "the patch changed only tests the baseline shipped")
+                             + "; a person checks that they still test what they did"})
     if not verdicts:
         steps.append({"action": "add_test",
                       "why": "no test executed a changed line; add a new test that does "
@@ -1947,6 +1948,23 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                 + (f" (+{len(claims_rewrote) - 5} more)" if len(claims_rewrote) > 5 else "")
                 + ": a test that rewrites the tree it is judged in makes its own passing "
                 "say nothing about the code as shipped; review those tests"
+            )
+
+        # The same when the patch also changes source (3.1.0): the mutants
+        # break the source, never the tests the patch rewrote, so what those
+        # copies check was still not measured. Last, so a reason above that
+        # names more stays the answer's.
+        if decision is Decision.MERGE and bent_tests:
+            decision = Decision.INCONCLUSIVE
+            mutation_detail["rewritten_tests_unmeasured"] = bent_tests
+            unjudged_action = "see_reason"
+            unjudged_flags = []
+            unjudged_reason = (
+                f"every claim held, but the patch rewrote or deleted tests the baseline shipped "
+                f"({', '.join(bent_tests[:3])}"
+                + (f" (+{len(bent_tests) - 3} more)" if len(bent_tests) > 3 else "")
+                + "): the baseline's copies held on the patch's code, but what the patch's "
+                "copies check was not measured; a person reviews the test change"
             )
 
         policy = _policy(args)

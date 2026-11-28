@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 import adversary_gate.cli as cli  # noqa: E402
-from adversary_gate.cli import EXIT_INCONCLUSIVE, EXIT_MERGE, main  # noqa: E402
+from adversary_gate.cli import EXIT_INCONCLUSIVE, main  # noqa: E402
 
 BASE = ("def ident(x):\n    return x\n\n\ndef price(qty, unit):\n    return qty * unit\n\n\n"
         "def scale(x, k):\n    return x * k\n")
@@ -41,6 +41,7 @@ MISC = ('import calc\n\n\ndef test_ident():\n    assert calc.ident(5) == 5\n\n\n
 CLAIMS = ["tests/test_price.py::test_small", "tests/test_price.py::test_ten",
           "tests/test_price.py::test_hundred"]
 GONE = "tests/test_misc.py::test_scale"
+REVIEW = "rewrote or deleted tests the baseline shipped (tests/test_misc.py)"
 
 
 def _unified(rel: str, old: str, new: str) -> str:
@@ -91,9 +92,11 @@ class TestARewrittenTestTheCodeNoLongerCollects(unittest.TestCase):
         self.assertEqual((ran["collected_on_baseline"], ran["collected_on_patch"]), (2, 1))
         self.assertEqual(payload["next_steps"][-1]["flags"], ["--full-suite-path"])
 
-    def test_the_same_fix_that_keeps_it_merges(self):
+    def test_the_same_fix_that_keeps_it_goes_to_a_person(self):
+        # Nothing is missing, so the answer is the one any rewritten test gets.
         code, payload = _gate(KEPT)
-        self.assertEqual(code, EXIT_MERGE, payload["reason"])
+        self.assertEqual(code, EXIT_INCONCLUSIVE, payload["reason"])
+        self.assertIn(REVIEW, payload["reason"])
         ran = payload["execution"]["rewritten_tests_run"]
         self.assertEqual((ran["not_collected_on_patch"], ran["collected_on_patch"]), ([], 2))
 
@@ -102,7 +105,8 @@ class TestARewrittenTestTheCodeNoLongerCollects(unittest.TestCase):
         self.assertEqual(code, EXIT_INCONCLUSIVE, payload["reason"])
         self.assertIn(GONE, payload["reason"])
         code, payload = _gate(KEPT, misc_on_patch="")
-        self.assertEqual(code, EXIT_MERGE, payload["reason"])
+        self.assertEqual(code, EXIT_INCONCLUSIVE, payload["reason"])
+        self.assertIn(REVIEW, payload["reason"])
 
     def test_a_list_that_cannot_be_read_on_the_patch_is_not_a_pass(self):
         real = cli.collected_ids
@@ -122,7 +126,8 @@ class TestARewrittenTestTheCodeNoLongerCollects(unittest.TestCase):
     def test_a_baseline_list_that_cannot_be_read_leaves_the_run_as_it_was(self):
         with mock.patch.object(cli, "collected_ids", return_value=None):
             code, payload = _gate(FIXED)
-        self.assertEqual(code, EXIT_MERGE, payload["reason"])
+        self.assertEqual(code, EXIT_INCONCLUSIVE, payload["reason"])
+        self.assertIn(REVIEW, payload["reason"])
         self.assertNotIn("not_collected_on_patch", payload["execution"]["rewritten_tests_run"])
 
 
