@@ -22,11 +22,12 @@ from __future__ import annotations
 import fnmatch
 import functools
 import os
+import re
 import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Iterable, List, Optional
+from typing import Dict, Iterable, List, Optional, Tuple
 
 DEFAULT_DENYLIST = [
     "conftest.py",
@@ -201,7 +202,8 @@ def _harness_files(root: Path) -> dict:
     return found
 
 
-def harness_drift(baseline_dir: Path, patch_dir: Path, python: Optional[str] = None) -> List[PathViolation]:
+def harness_drift(baseline_dir: Path, patch_dir: Path, python: Optional[str] = None,
+                  env: Optional[Dict[str, str]] = None) -> List[PathViolation]:
     """Test-harness files the patch added, removed or changed.
 
     The denylist above only sees the paths somebody *reports* (``--diff``,
@@ -231,7 +233,7 @@ def harness_drift(baseline_dir: Path, patch_dir: Path, python: Optional[str] = N
                 same = False  # unreadable is not "unchanged"
             if not same:
                 found.append(PathViolation(rel, "test-harness file changed by the patch"))
-    found.extend(_shadowing_drift(Path(baseline_dir), Path(patch_dir), python))
+    found.extend(_shadowing_drift(Path(baseline_dir), Path(patch_dir), python, env))
     return found
 
 
@@ -274,6 +276,75 @@ def plugin_modules(python: Optional[str] = None) -> frozenset:
     return frozenset(line for line in proc.stdout.split() if line.isidentifier())
 
 
+_FIND_QUERY = (
+    "import importlib.util, os, sys, sysconfig\n"
+    "sys.path = [p for p in sys.path if p]\n"
+    "paths = sysconfig.get_paths()\n"
+    "std = os.path.join(paths['stdlib'], '')\n"
+    "site = tuple(os.path.join(paths[k], '') for k in ('purelib', 'platlib'))\n"
+    "for name in sys.argv[1:]:\n"
+    "    try:\n"
+    "        spec = importlib.util.find_spec(name)\n"
+    "    except Exception:\n"
+    "        print(name + '\\t?')\n"
+    "        continue\n"
+    "    if spec is None:\n"
+    "        continue\n"
+    "    where = spec.origin if spec.has_location and spec.origin else ''\n"
+    "    if where.startswith(std) and not where.startswith(site):\n"
+    "        continue\n"
+    "    print(name + '\\t' + where)\n"
+)
+
+
+@functools.lru_cache(maxsize=32)
+def installed_modules(python: Optional[str], pythonpath: Optional[str], names: Tuple[str, ...]) -> Dict[str, str]:
+    """Which of ``names`` ``python`` imports from outside the tree, and from where (3.1.0)."""
+    # Asked from ``/`` as for the plugins, with the PYTHONPATH the runs get:
+    # a module the tests import from there is one the patch can stand in for.
+    # find_spec sees what a listing of the path does not: a namespace package,
+    # an editable install's finder. "" is a module with no file of its own (a
+    # namespace), "?" one the interpreter could not look up; both differ from
+    # anything the patch adds. The standard library's own directory is left to
+    # the rule above, which keeps CPython's ``test`` package free as it always
+    # has. An interpreter that cannot answer adds nothing.
+    env = dict(os.environ)
+    if pythonpath is not None:
+        env["PYTHONPATH"] = pythonpath
+    try:
+        proc = subprocess.run([python or sys.executable, "-c", _FIND_QUERY, *names], env=env,
+                              capture_output=True, text=True, timeout=60, cwd=os.sep)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    if proc.returncode != 0:
+        return {}
+    rows = (line.partition("\t") for line in proc.stdout.splitlines())
+    return {name: where for name, _, where in rows if name in names}
+
+
+def _same_entry(entry: Path, origin: str) -> bool:
+    """True when the installed module at ``origin`` holds the bytes of ``entry``: the project's own code."""
+    if origin in ("", "?"):
+        return False
+    installed = Path(origin)
+    try:
+        if entry.is_file():
+            return installed.is_file() and entry.read_bytes() == installed.read_bytes()
+        if installed.name != "__init__.py":
+            return False
+        installed = installed.parent
+
+        def files(root: Path) -> dict:
+            return {path.relative_to(root).as_posix(): path for path in root.rglob("*")
+                    if path.is_file() and "__pycache__" not in path.relative_to(root).parts}
+
+        ours, theirs = files(entry), files(installed)
+        return ours.keys() == theirs.keys() and all(
+            ours[rel].read_bytes() == theirs[rel].read_bytes() for rel in ours)
+    except OSError:
+        return False
+
+
 def _is_collected(name: str) -> bool:
     """A file pytest imports from where it lies: a test module or a conftest."""
     return name == "conftest.py" or (
@@ -302,6 +373,34 @@ def _import_roots(root: Path) -> set:
     return dirs
 
 
+_LITERAL = re.compile(r"""["']([^"'\n]+)["']""")
+_PYTEST_CONFIGS = ("pytest.ini", "tox.ini", "setup.cfg", "pyproject.toml")
+
+
+def _named_by_harness(root: Path) -> set:
+    """Path parts the baseline's tests, conftests and ``pythonpath`` setting name (3.1.0)."""
+    # A directory they name is one they may put on sys.path; a word in a
+    # string is enough, how they join it is not read.
+    words = set()
+    for current, subdirs, files in os.walk(root):
+        here = Path(current)
+        subdirs[:] = _walk_into(here, subdirs)
+        for name in files:
+            try:
+                if _is_collected(name):
+                    for literal in _LITERAL.findall((here / name).read_text(errors="replace")):
+                        words.update(literal.split("/"))
+                elif here == root and name in _PYTEST_CONFIGS:
+                    for line in (here / name).read_text(errors="replace").splitlines():
+                        key, _, value = line.partition("=")
+                        if key.strip() == "pythonpath":
+                            words.update(part for word in re.split(r"[\s,]+", value)
+                                         for part in word.strip("'\"[]").split("/"))
+            except OSError:
+                continue
+    return words
+
+
 def _plain_directories(root: Path) -> set:
     """Every directory under ``root`` that is not a package, relative; the root is ``""``.
 
@@ -320,7 +419,7 @@ def _plain_directories(root: Path) -> set:
     return dirs
 
 
-def _shadowing(root: Path, dirs: set, extra: frozenset) -> dict:
+def _shadowing(root: Path, dirs: set, extra: frozenset, every: bool = False) -> dict:
     """Entries in ``dirs`` an import of a standard or runner module would find first.
 
     A module file, or a *package* directory: one without ``__init__.py`` is a
@@ -335,7 +434,7 @@ def _shadowing(root: Path, dirs: set, extra: frozenset) -> dict:
             continue
         for entry in entries:
             stem = entry.name.split(".", 1)[0]
-            if stem not in names:
+            if not (stem.isidentifier() and stem != "__main__" if every else stem in names):
                 continue
             rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
             if entry.is_dir():
@@ -346,7 +445,14 @@ def _shadowing(root: Path, dirs: set, extra: frozenset) -> dict:
     return found
 
 
-def _shadowing_drift(baseline_dir: Path, patch_dir: Path, python: Optional[str] = None) -> List[PathViolation]:
+def _relative_dir(path) -> str:
+    """``path`` as the directory keys above spell it: the root is ``""``."""
+    text = PurePosixPath(path).as_posix()
+    return "" if text == "." else text
+
+
+def _shadowing_drift(baseline_dir: Path, patch_dir: Path, python: Optional[str] = None,
+                     env: Optional[Dict[str, str]] = None) -> List[PathViolation]:
     """AG-048: a module on pytest's path that would be imported in place of a real one.
 
     ``python -m pytest`` puts the working directory -- the tree under test --
@@ -375,4 +481,44 @@ def _shadowing_drift(baseline_dir: Path, patch_dir: Path, python: Optional[str] 
                 same = False
             if not same:
                 found.append(PathViolation(name, f"changed by the patch on pytest's import path: {why}"))
+    # The modules installed for the interpreter that runs the tests (3.1.0):
+    # one the patch adds under such a name is imported in place of the
+    # dependency, by the tests and the code alike. Only an added one: a module
+    # the baseline already had there is the project's own, and judged as code.
+    # Nor one installed with these very bytes: the project's own, installed
+    # (``pip install .``, or editable from the tree itself). One installed from
+    # elsewhere in the tree counts like any other: the added one runs first.
+    # And the baseline's own top-level modules on that path: one in vendor/
+    # that a conftest puts on sys.path loses to one the patch adds at the root.
+    # That one only in a directory known to come first: pytest's own, one the
+    # harness names, one on the PYTHONPATH the runs get. Anywhere else a name
+    # used twice is common (fixture trees) and the copy is not imported.
+    # Never ``__main__``: an import of it is the running program, not a file.
+    before_all = _shadowing(Path(baseline_dir), dirs, frozenset(), every=True)
+    kept: dict = {}
+    for rel, entry in sorted(before_all.items()):
+        kept.setdefault(entry.name.split(".", 1)[0], rel)
+    added = {rel: entry for rel, entry in _shadowing(Path(patch_dir), dirs, frozenset(), every=True).items()
+             if rel not in before_all and rel not in after}
+    stems = {rel: entry.name.split(".", 1)[0] for rel, entry in added.items()}
+    pythonpath = (env or {}).get("PYTHONPATH")
+    named = _named_by_harness(Path(baseline_dir))
+    front = _import_roots(Path(patch_dir)) | {rel for rel in dirs if PurePosixPath(rel).name in named}
+    for entry in (pythonpath or "").split(os.pathsep):
+        try:
+            front.add(_relative_dir(Path(patch_dir, entry).resolve().relative_to(Path(patch_dir).resolve())))
+        except ValueError:
+            continue
+    shadow = {rel for rel in added
+              if stems[rel] in kept and _relative_dir(PurePosixPath(rel).parent) in front}
+    asked = tuple(sorted(set(stems.values())))
+    installed = installed_modules(python, pythonpath, asked) if asked else {}
+    for rel in sorted(added):
+        stem = stems[rel]
+        if rel in shadow:
+            found.append(PathViolation(rel, "added by the patch on pytest's import path: would be "
+                                            f"imported in place of the baseline's {kept[stem]}"))
+        elif stem in installed and not _same_entry(added[rel], installed[stem]):
+            found.append(PathViolation(rel, "added by the patch on pytest's import path: would be "
+                                            "imported in place of the installed module of that name"))
     return found

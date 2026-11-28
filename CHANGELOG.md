@@ -91,6 +91,19 @@ that fails without the fix.
   environment and left what the tests wrote in place. It now runs it through
   the gate's coverage pass, as the Action does. Tests:
   `scripts/test_prepare_evidence.sh`.
+- **AG-048 also covers the modules the tests import from outside the tree.**
+  It checked the names of standard-library, runner and pytest-plugin modules
+  only. A module the patch adds on pytest's import path is now also harness
+  drift when the project's interpreter would otherwise import that name from
+  somewhere else: an installed package (asked of that interpreter, with the
+  `PYTHONPATH` the runs get, namespace packages included), or the baseline's
+  own copy in another directory, when the added one sits where pytest, the
+  `pythonpath` setting, a test or conftest that names the directory, or the
+  `PYTHONPATH` puts it first. A module installed with the patch's own bytes
+  (`pip install .`, an editable install of the tree) is the project's code and
+  passes. Measured on the history of five repositories: no change to the
+  answer on four; on a fixture-heavy one, 74 of 785 commits that add a module
+  reuse a name in such a directory. Tests: `test_installed_shadow.py`.
 
 ### Changed
 
