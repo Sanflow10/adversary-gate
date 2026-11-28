@@ -441,8 +441,11 @@ class TestBwrapPrefix(unittest.TestCase):
             if flag in ("--bind", "--ro-bind")
         ]
         self.assertNotIn(value, bound)
+        # The interpreter's own installation may live there too (uv keeps its
+        # Pythons in ~/.local/share/uv/python): that one prefix, nothing else.
+        own = {Path(prefix).resolve() for prefix in (sys.base_prefix, sys.prefix)}
         for path in bound:
-            if Path(path).is_relative_to(value):
+            if Path(path).is_relative_to(value) and Path(path) not in own:
                 rel = Path(path).relative_to(value).parts[0]
                 self.assertIn(rel, ("lib", "bin"), path)
 

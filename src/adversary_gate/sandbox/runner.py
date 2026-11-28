@@ -98,6 +98,25 @@ def build_target(test_path: str, test_id: str) -> str:
 _SYSTEM_RO = ("/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/etc")
 
 
+def _links_on_the_way(path: str) -> List[Tuple[str, str]]:
+    """``(target, link)`` for each symlink met resolving ``path`` one part at a time (3.1.0)."""
+    found: List[Tuple[str, str]] = []
+    rest = [part for part in os.path.abspath(path).split(os.sep) if part]
+    here = os.sep
+    for _ in range(64):  # a loop of links ends here, as the kernel's would
+        if not rest:
+            break
+        candidate = os.path.join(here, rest.pop(0))
+        if os.path.islink(candidate):
+            target = os.readlink(candidate)
+            found.append((target, candidate))
+            rest = [part for part in os.path.join(here, target).split(os.sep) if part] + rest
+            here = os.sep
+        else:
+            here = candidate
+    return found
+
+
 def bwrap_available() -> bool:
     """Whether an optional real sandbox can be requested at all."""
     return shutil.which("bwrap") is not None
@@ -245,6 +264,17 @@ def bwrap_prefix(repo_dir: Path, python: Optional[str] = None,
         if any(part == str(resolved) for part in argv):
             continue
         argv += ["--ro-bind", str(resolved), str(resolved)]
+
+    # The links on the way to the interpreter, made again inside: uv keeps
+    # each Python behind a directory link (cpython-3.12-linux-... ->
+    # cpython-3.12.12-...), and with only the prefix it points at bound the
+    # interpreter's own path did not exist there, so ``auto`` ran every uv
+    # Python with no sandbox and ``bwrap`` could not start it (3.1.0). bwrap
+    # takes a link that is there already, the same, as made; the directory
+    # that holds a link is never bound (uv keeps credentials beside its
+    # Pythons).
+    for target, link in _links_on_the_way(python or sys.executable):
+        argv += ["--symlink", target, link]
 
     argv += ["--"]
     return argv

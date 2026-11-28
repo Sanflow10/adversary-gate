@@ -104,6 +104,14 @@ that fails without the fix.
   passes. Measured on the history of five repositories: no change to the
   answer on four; on a fixture-heavy one, 74 of 785 commits that add a module
   reuse a name in such a directory. Tests: `test_installed_shadow.py`.
+- **A Python installed by uv runs inside bwrap.** uv keeps each interpreter
+  behind a directory link (`cpython-3.12-linux-…` → `cpython-3.12.12-linux-…`),
+  and bwrap bound only the directory the link points at, so the interpreter's
+  own path did not exist inside: `--sandbox auto` ran every uv-managed Python
+  with no sandbox (said in `sandbox_note`), and `--sandbox bwrap` could not
+  start it. The links on the way to the interpreter are now made again inside;
+  the directory that holds them is not bound. Tests:
+  `test_bwrap_linked_interpreter.py`.
 - **Files that act outside the tests go to a person.** A patch that changed a
   dependency list or lockfile, a pre-commit hook, `CODEOWNERS`, a file under
   `.github/` beside the workflows, or editor and agent settings (`.vscode/`,
