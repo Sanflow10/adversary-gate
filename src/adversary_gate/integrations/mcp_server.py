@@ -94,7 +94,7 @@ def _boundary(policy: List[str]) -> Dict[str, Any]:
     run them outside what the operator asked for.
     """
     # The gate's own default, so the coverage pass and the gate agree (3.0.18).
-    sandbox: Optional[str] = "auto"
+    sandbox: Optional[str] = "bwrap"
     for i, arg in enumerate(policy):
         if arg == "--sandbox" and i + 1 < len(policy):
             sandbox = policy[i + 1]

@@ -133,13 +133,20 @@ def resolve_sandbox(sandbox: Optional[str], python: Optional[str] = None) -> Tup
     # no sandbox elsewhere -- said in the answer, never silently (3.0.18; the
     # default was no sandbox). A missing binary, a kernel without user
     # namespaces or an interpreter the sandbox cannot see all fall back.
-    if sandbox != "auto":
+    # ``bwrap`` (the default since 3.1.0) is tried the same way and refuses
+    # to start where it cannot run, rather than fail every run halfway.
+    if sandbox not in ("auto", "bwrap"):
         return sandbox or "none", ""
     interpreter = python or sys.executable
     with _AUTO_LOCK:
         if interpreter not in _AUTO:
             _AUTO[interpreter] = _probe_bwrap(interpreter)
-        return _AUTO[interpreter]
+        chosen, why = _AUTO[interpreter]
+    if sandbox == "bwrap" and chosen != "bwrap":
+        raise ValueError(f"--sandbox bwrap (the default) cannot run here: {why}; install "
+                         "bubblewrap (apt install bubblewrap), or pass --sandbox none to run the "
+                         "tests unsandboxed, which the answer then records")
+    return chosen, why
 
 
 def _probe_bwrap(interpreter: str) -> Tuple[str, str]:

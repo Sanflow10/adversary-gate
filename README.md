@@ -226,10 +226,11 @@ adversary-gate ... --test-command "make check" --sandbox bwrap \
 
 `--test-command` needs no `--test-id` (there are no node IDs to name), and it
 feeds the collateral full-suite run too unless you pass `--full-suite-command`.
-The default, `--sandbox auto`, uses [bubblewrap](https://github.com/containers/bubblewrap)
-wherever it can run the project's interpreter and says in the answer when it
-could not; `--sandbox bwrap` refuses to start without it; `--sandbox none`
-turns it off for tests that need the network. Inside it the tests get no
+The default, `--sandbox bwrap`, runs every test in [bubblewrap](https://github.com/containers/bubblewrap)
+and refuses to start where it cannot run the project's interpreter (3.1.0;
+GitHub's hosted Ubuntu runners can); `--sandbox auto` uses it where it can and
+says in the answer when it could not; `--sandbox none` turns it off for tests
+that need the network, and the answer records that. Inside it the tests get no
 network, their own process, IPC and hostname namespaces, a private `/tmp` and
 no capabilities (`--cap-drop ALL`). There is no seccomp filter and the kernel is
 the host's: it contains a buggy patch, not a hostile one. See

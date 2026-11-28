@@ -19,7 +19,7 @@
 #       [--python <interpreter>] [--sandbox auto|bwrap|none]
 #
 # The coverage command runs the patch's tests through the gate's coverage
-# pass, as the Action does: --sandbox (default auto), a minimal environment,
+# pass, as the Action does: --sandbox (default bwrap), a minimal environment,
 # and every file the run leaves in the workspace removed. --python is the
 # interpreter that runs them (default: python3 on PATH); the gate itself is
 # imported from this checkout's src/ or, failing that, from python3.
@@ -42,7 +42,7 @@ COVERAGE_CMD=""
 WORKSPACE="$PWD"
 SKIP_COVERAGE=0
 PROJECT_PYTHON=""
-SANDBOX="auto"
+SANDBOX="bwrap"
 
 while [ $# -gt 0 ]; do
   case "$1" in

@@ -100,7 +100,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--tools-bin", type=Path, default=None)
     parser.add_argument("--readonly", action="append", type=Path, default=[])
     parser.add_argument("--python", default=None)
-    parser.add_argument("--sandbox", default=None)
+    parser.add_argument("--sandbox", default="bwrap")  # the gate's own default
     parser.add_argument("--pass-env", action="append", default=[])
     parser.add_argument("--env", action="append", default=[])
     parser.add_argument("--set", action="append", default=[], metavar="NAME=VALUE",
@@ -132,7 +132,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.tools_bin is not None:
         env["PATH"] = f"{args.tools_bin}:{env.get('PATH', '/usr/bin:/bin')}"
         readonly.append(args.tools_bin.parent)
-    sandbox, why = resolve_sandbox(args.sandbox, args.python)
+    try:
+        sandbox, why = resolve_sandbox(args.sandbox, args.python)
+    except ValueError as exc:
+        print(f"adversary-gate: {exc}", file=sys.stderr)
+        return 3
     if sandbox == "none":
         _warn_unsandboxed(why or "no sandbox was asked for")
     git_dir = args.repo.resolve() / ".git"

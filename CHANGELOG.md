@@ -123,6 +123,15 @@ that fails without the fix.
 
 ### Changed
 
+- **Upgrading: bwrap is the default sandbox.** `--sandbox` defaults to `bwrap`
+  in the CLI, the coverage pass, the MCP server, the Action (`sandbox:` input)
+  and `scripts/prepare_evidence.sh`, and the gate refuses to start (exit 3)
+  where bubblewrap cannot run the project's interpreter, naming the reason;
+  before, `auto` ran the tests with no sandbox there and said so in
+  `sandbox_note`. GitHub's hosted Ubuntu runners run it. Where it cannot run,
+  install bubblewrap, or pass `--sandbox auto` (the old default) or
+  `--sandbox none`, which the answer records. The Action now passes its
+  `sandbox:` input to the coverage pass and the gate alike, `none` included.
 - **Upgrading: the MCP server needs a pinned baseline.** `verify_repo` now
   runs nothing until the operator sets `ADVERSARY_GATE_BASE_REF` (a commit id
   or `origin/main`), and answers `inconclusive` saying so; before, the pin was

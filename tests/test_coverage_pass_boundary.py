@@ -65,7 +65,7 @@ class TestTheReportGoesOutsideTheRepository(_Pass):
 
 class TestAPassWithNoSandboxSaysSo(_Pass):
     def test_none_asked_for(self):
-        code, out, err = self._run(self._repo(), env={"GITHUB_ACTIONS": ""})
+        code, out, err = self._run(self._repo(), "--sandbox", "none", env={"GITHUB_ACTIONS": ""})
         self.assertEqual(code, 0, err)
         self.assertIn("warning: the coverage pass runs the patch's tests with no sandbox "
                       "(no sandbox was asked for)", err)
