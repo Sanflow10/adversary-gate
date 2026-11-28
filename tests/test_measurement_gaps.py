@@ -339,15 +339,18 @@ class TestARewrittenClaimTestIsMutatedAsItWasJudged(unittest.TestCase):
         self.assertNotEqual(payload["decision"], "merge", payload["reason"])
         self.assertEqual(payload["claims"][0]["oracle"], "baseline")
 
-    def test_a_new_test_in_an_existing_file_still_measures_and_merges(self):
-        """The honest flow: add a test to the file the baseline already had."""
+    def test_a_new_test_in_an_existing_file_still_measures(self):
+        """A test added to a file the baseline had, with its import extended."""
+        # Since 3.1.0 the extended import sends it to a person; a file of its
+        # own merges (test_rewritten_with_source.py).
         test = (self.BASE_TEST.replace("from calc import total", "from calc import total, fee, bonus, penalty, ratio, is_big")
                 + "\n\ndef test_rates():\n" + self.ASSERTS)
         with tempfile.TemporaryDirectory() as directory:
             code, payload = _cli_tree(Path(directory), {"calc.py": self.CALC, "test_calc.py": self.BASE_TEST},
                                       {"calc.py": self._patched_calc(), "test_calc.py": test},
                                       ["test_calc.py::test_rates", "test_calc.py::test_total"])
-        self.assertEqual(payload["decision"], "merge", payload["reason"])
+        self.assertEqual(payload["decision"], "inconclusive", payload["reason"])
+        self.assertIn("rewrote or deleted tests the baseline shipped (test_calc.py)", payload["reason"])
         self.assertEqual(payload["mutation"]["mutants_killed"], payload["mutation"]["mutants_counted"])
 
 

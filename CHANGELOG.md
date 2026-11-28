@@ -112,9 +112,11 @@ that fails without the fix.
   file. Since 3.0.18 that held only for a patch that changed no source line,
   but the mutants break the source, never the rewritten test, so what the
   patch's copy checks was not measured either way. An honest fix that also
-  edits an old test now goes to a person. A new test file, or new test
-  functions added at the end of a baseline test file, still merge. Tests:
-  `test_rewritten_with_source.py`.
+  edits an old test now goes to a person, and so does a new test added to
+  an old file with its import line extended: that import can run code
+  before the baseline's tests do. A new test file, or new test functions
+  added at the end of a baseline test file with nothing else changed, still
+  merge, and the reason says so. Tests: `test_rewritten_with_source.py`.
 
 ### Documentation
 

@@ -565,20 +565,23 @@ class TestSeveralClaims(unittest.TestCase):
                 self.assertEqual((run["baseline"], run["skipped_on_baseline"]), (0, 0), run)
                 self.assertIn("1 skipped", payload["reason"])
 
-    def test_a_test_skipped_on_both_sides_still_merges(self):
+    def test_a_test_skipped_on_both_sides_is_not_held_against_the_patch(self):
+        # The rewritten file sends it to a person (3.1.0); the skips do not.
         (self.root / "baseline" / "test_extra.py").write_text(
             "import pytest\n\nfrom calc import add\n\n\n"
             "@pytest.mark.skip(reason='slow')\ndef test_slow():\n    assert add(1, 1) == 2\n\n\n"
             "def test_add_zero():\n    assert add(0, 0) == 0\n")
         code, payload = _run_cli(self.root, "--claim", "test_calc.py::test_sub", *self._measured())
-        self.assertEqual(code, EXIT_MERGE, payload)
+        self.assertEqual(code, EXIT_INCONCLUSIVE, payload)
+        self.assertIn("rewrote or deleted tests the baseline shipped (test_extra.py)", payload["reason"])
         run = payload["execution"]["rewritten_tests_run"]
         self.assertEqual((run["skipped_on_patch"], run["skipped_on_baseline"]), (1, 1), run)
         with self.subTest("a rewritten file with no tests on either side"):
             (self.root / "baseline" / "test_extra.py").write_text("ONE = 1\n")
             (self.root / "patch" / "test_extra.py").write_text("ONE = 1\nTWO = 2\n")
             code, payload = _run_cli(self.root, "--claim", "test_calc.py::test_sub", *self._measured())
-            self.assertEqual(code, EXIT_MERGE, payload)
+            self.assertEqual(code, EXIT_INCONCLUSIVE, payload)
+            self.assertIn("rewrote or deleted tests the baseline shipped (test_extra.py)", payload["reason"])
             run = payload["execution"]["rewritten_tests_run"]
             self.assertEqual((run["patch"], run["baseline"]), (5, 5), run)
 

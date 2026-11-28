@@ -1964,7 +1964,8 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                 f"({', '.join(bent_tests[:3])}"
                 + (f" (+{len(bent_tests) - 3} more)" if len(bent_tests) > 3 else "")
                 + "): the baseline's copies held on the patch's code, but what the patch's "
-                "copies check was not measured; a person reviews the test change"
+                "copies check was not measured; a person reviews the test change (a new test in a "
+                "file of its own needs no such review)"
             )
 
         policy = _policy(args)
