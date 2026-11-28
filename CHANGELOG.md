@@ -104,9 +104,36 @@ that fails without the fix.
   passes. Measured on the history of five repositories: no change to the
   answer on four; on a fixture-heavy one, 74 of 785 commits that add a module
   reuse a name in such a directory. Tests: `test_installed_shadow.py`.
+- **Files that act outside the tests go to a person.** A patch that changed a
+  dependency list or lockfile, a pre-commit hook, `CODEOWNERS`, a file under
+  `.github/` beside the workflows, or editor and agent settings (`.vscode/`,
+  `.claude/` and the like) merged with nothing said about them: no test run
+  shows their effect. They are now listed in `mutation.changed_outside_tests`,
+  and a MERGE with any of them is INCONCLUSIVE naming them. Measured on six
+  repositories: 0 to 7 of the commits that change Python source also change
+  one of these. Tests: `test_changed_outside_tests.py`.
 
 ### Changed
 
+- **Upgrading: the MCP server needs a pinned baseline.** `verify_repo` now
+  runs nothing until the operator sets `ADVERSARY_GATE_BASE_REF` (a commit id
+  or `origin/main`), and answers `inconclusive` saying so; before, the pin was
+  opt-in and the agent's `base_ref` named the oracle. A server that relies on
+  `base_ref` sets `ADVERSARY_GATE_REQUIRE_PINNED_BASE=0`; only `0`, `false` or
+  `no` turns the requirement off. With it off, `base_ref` must now be the tip
+  of a remote's default branch (`refs/remotes/<remote>/HEAD`, which a clone
+  sets) or where `HEAD` left it: the tip of any other pushed branch is refused
+  too. An agent that can move `HEAD` still chooses in that mode; the pin is
+  what takes the choice away. Tests: `test_agent_baseline_default_branch.py`.
+- `verify_repo` answers with `judged_tree`, the git tree id of the files it
+  judged. The commit that lands must have it (`git rev-parse <commit>^{tree}`):
+  a line edited, a file added or an amend after the answer gives another id.
+  Taken with a private index and object directory, so nothing is written to
+  the repository, and with no `.gitattributes` applied. Tests:
+  `test_judged_tree.py`.
+- A new test that fails on the patch (`new_bug`) now asks `see_reason`, not
+  `fix_code`: the test is the patch's own, so the error may be in the test.
+  Tests: `test_new_test_next_step.py`.
 - An honest change that reads a dict key no claim has (an environment
   variable no test sets, a cache no test hits twice) now gets one more
   required mutant, and INCONCLUSIVE when it survives, as an untested arm of a

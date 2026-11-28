@@ -16,19 +16,22 @@ environment the operator sets in the agent's MCP configuration:
 * ``ADVERSARY_GATE_POLICY``   extra CLI flags (``--sandbox bwrap --triage jev``);
 * ``ADVERSARY_GATE_BASE_REF`` the baseline (e.g. ``origin/main``). Whoever
   picks the baseline picks the oracle: an agent could commit a rewritten test
-  and name that commit. Unset, the agent may pass ``base_ref`` (default
-  ``HEAD``), which must already be on a remote-tracking branch -- a commit the
-  agent made locally is refused, nothing runs (3.0.11) -- and the answer says
+  and name that commit. Required since 3.1.0 (below). With the requirement
+  turned off, the agent may pass ``base_ref`` (default ``HEAD``), which must be
+  the tip of a remote's default branch (``refs/remotes/<remote>/HEAD``) or the
+  point where ``HEAD`` left it -- a local commit or another branch is refused,
+  nothing runs -- and the answer says
   ``"baseline_chosen_by": "agent"``. Pinning names the baseline; it is
   not a defence against an agent that can write the repository's ``.git``
   (refs, objects, configuration) -- run such an agent where it cannot;
   A pin is a commit id or a remote-tracking ref: a local branch, a tag or
   ``HEAD`` moves when the agent commits or tags, so it is refused unless
   ``ADVERSARY_GATE_ALLOW_LOCAL_PIN=1`` (3.0.18);
-* ``ADVERSARY_GATE_REQUIRE_PINNED_BASE`` ``1`` makes the pin mandatory: with
-  no ``ADVERSARY_GATE_BASE_REF``, ``verify_repo`` answers ``inconclusive``
-  without running anything, instead of letting the agent pick its own oracle.
-  Off by default, so a server that relies on ``base_ref`` keeps working;
+* ``ADVERSARY_GATE_REQUIRE_PINNED_BASE`` the pin is mandatory by default
+  (3.1.0): with no ``ADVERSARY_GATE_BASE_REF``, ``verify_repo`` answers
+  ``inconclusive`` without running anything, instead of letting the agent pick
+  its own oracle. ``0`` turns that off, for a server that relies on
+  ``base_ref``; an agent that can move ``HEAD`` then still picks;
 * ``ADVERSARY_GATE_PYTHON``   the interpreter. Its site-packages are harness
   too -- a plugin installed there runs inside pytest -- so it must be one the
   agent cannot write to.
@@ -195,7 +198,15 @@ def verify_repo(
     tests that executed a changed line. ``pytest_args`` are test paths or node
     ids the coverage run collects (default: the whole suite); options such as
     ``-k`` are refused. ``base_ref`` is used only when the operator did not pin
-    ADVERSARY_GATE_BASE_REF.
+    ADVERSARY_GATE_BASE_REF and turned the requirement off
+    (ADVERSARY_GATE_REQUIRE_PINNED_BASE=0); it must then be a remote's default
+    branch or where HEAD left it.
+
+    ``judged_tree`` is the git tree id of the files judged: the commit that
+    lands must have it (``git rev-parse <commit>^{tree}``), or it is not what
+    was judged -- a line edited, a file added or an amend after the answer.
+    It is taken with no .gitattributes applied: a repository whose attributes
+    convert line endings or run a filter gets another id for the same files.
 
     Returns ``decision`` (merge / block / inconclusive), ``mergeable``,
     ``fix_proven``, ``reason``, per-claim results with the oracle used,
@@ -213,11 +224,14 @@ def verify_repo(
         pinned = os.environ.get("ADVERSARY_GATE_BASE_REF")
         if not pinned and _pin_required():
             return {"decision": "inconclusive", "exit_code": None, "mergeable": False,
-                    "reason": "the operator requires a pinned baseline "
-                              "(ADVERSARY_GATE_REQUIRE_PINNED_BASE) and ADVERSARY_GATE_BASE_REF "
-                              "is not set: a baseline the caller chooses is an oracle the caller "
-                              "chooses, so nothing was run",
-                    "claims": [], "baseline_chosen_by": None}
+                    "reason": "no baseline is pinned: ADVERSARY_GATE_BASE_REF is not set, and a "
+                              "baseline the caller chooses is an oracle the caller chooses, so "
+                              "nothing was run",
+                    "claims": [], "baseline_chosen_by": None,
+                    "next_steps": [{"action": "see_reason",
+                                    "why": "the operator sets ADVERSARY_GATE_BASE_REF (origin/main, or a "
+                                           "commit id) in the server's environment; "
+                                           "ADVERSARY_GATE_REQUIRE_PINNED_BASE=0 lets base_ref choose"}]}
         base = base_ref
         # ``@file`` is an option too: pytest 8.2+ reads more arguments from it.
         options = [a for a in (pytest_args or []) if a.startswith(("-", "@"))]
@@ -265,6 +279,7 @@ def verify_repo(
             summary["untracked_files_judged"] = evidence.untracked
             summary["baseline"] = base
             summary["baseline_sha"] = evidence.baseline_sha
+            summary["judged_tree"] = evidence.patch_tree
             summary["baseline_chosen_by"] = "operator" if pinned else "agent"
             summary["baseline_pin"] = _pin_kind(pinned)
             summary["baseline_pin_required"] = _pin_required()
@@ -275,33 +290,40 @@ def verify_repo(
 
 
 def _agent_base(repo: Path, base: str) -> "tuple[str, str]":
-    """``(commit, "")`` for an agent-chosen ``base`` a remote-tracking branch
-    contains, or ``(base, why it is refused)``.
+    """``(commit, "")`` for an agent-chosen ``base`` that is a remote's default
+    branch or where ``HEAD`` left it, or ``(base, why it is refused)``.
 
-    An agent that can push, or write ``.git/refs/remotes``, gets past this, as
-    the module docstring says of ``.git`` in general; one that can only commit
-    does not.
+    An agent that can push, write ``.git`` or move ``HEAD`` gets past this, as
+    the module docstring says of ``.git`` in general; the pin is what takes
+    the choice away.
     """
     commit = _git(repo, "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}").strip()
-    tips = _git(repo, "for-each-ref", "--format=%(objectname)", "--contains", commit,
-                "refs/remotes").split()
-    if not tips:
+    if not _git(repo, "for-each-ref", "--format=%(objectname)", "--contains", commit,
+                "refs/remotes").split():
         return base, (f"the baseline {base!r} ({commit[:12]}) is on no remote-tracking branch: "
                       "a baseline the agent committed itself is an oracle the agent wrote, so "
                       "nothing was run. Pass a base_ref already pushed (e.g. origin/main), or have "
                       "the operator pin one with ADVERSARY_GATE_BASE_REF")
-    # Pushed is not enough: any older commit is pushed too, one from before a
-    # test existed or was tightened among them, and the patch would be judged
-    # against that (3.0.18). The base is a remote tip, or where HEAD left one.
+    # Pushed is not enough: any older commit is pushed too, and so is the tip
+    # of a branch left behind, from before a test existed or was tightened
+    # (3.0.18, 3.1.0). The base is a remote's default branch, or where HEAD
+    # left it: what the patch will be merged into.
+    defaults = _git(repo, "for-each-ref", "--format=%(objectname)", "refs/remotes/*/HEAD").split()
+    if not defaults:
+        return base, ("no remote names its default branch (refs/remotes/<remote>/HEAD; "
+                      "`git remote set-head origin --auto` sets it), so there is nothing to check "
+                      f"the baseline {base!r} against and nothing was run. Have the operator pin "
+                      "one with ADVERSARY_GATE_BASE_REF")
     head = _git(repo, "rev-parse", "--verify", "--quiet", "HEAD^{commit}").strip() \
         if _ref_exists(repo, "HEAD") else ""
-    for tip in tips:
+    for tip in defaults:
         if commit == tip or (head and commit == _git(repo, "merge-base", head, tip).strip()):
             return commit, ""
-    return base, (f"the baseline {base!r} ({commit[:12]}) is older than where this branch left "
-                  "the remote one: a pushed commit from before a test existed or was tightened "
-                  "would judge the patch, so nothing was run. Pass the branch's base "
-                  "(e.g. origin/main), or have the operator pin one with ADVERSARY_GATE_BASE_REF")
+    return base, (f"the baseline {base!r} ({commit[:12]}) is neither a remote's default branch "
+                  "nor where this branch left it: a pushed commit from before a test existed or "
+                  "was tightened would judge the patch, so nothing was run. Pass the default "
+                  "branch (e.g. origin/main), or have the operator pin one with "
+                  "ADVERSARY_GATE_BASE_REF")
 
 
 #: A full object id, SHA-1 or SHA-256: names one commit for good.
@@ -380,8 +402,9 @@ def _pin_kind(pinned: Optional[str]) -> str:
 
 
 def _pin_required() -> bool:
-    """The operator asked that no run happen without ``ADVERSARY_GATE_BASE_REF``."""
-    return os.environ.get("ADVERSARY_GATE_REQUIRE_PINNED_BASE", "").strip().lower() in ("1", "true", "yes")
+    """No run without ``ADVERSARY_GATE_BASE_REF`` unless the operator turned that off (3.1.0)."""
+    # Only an explicit 0, false or no turns it off: a typo keeps the pin.
+    return os.environ.get("ADVERSARY_GATE_REQUIRE_PINNED_BASE", "").strip().lower() not in ("0", "false", "no")
 
 
 def gate_policy() -> Dict[str, Any]:
@@ -409,7 +432,9 @@ def gate_policy() -> Dict[str, Any]:
         "operator_flags": policy,
         "defaults": "coverage floor 0.80; strength floor 0.75 on the 80% Wilson lower bound; "
                     "baseline oracle on rewritten tests; fail-closed",
-        "baseline": os.environ.get("ADVERSARY_GATE_BASE_REF") or "chosen by the agent (not pinned)",
+        "baseline": os.environ.get("ADVERSARY_GATE_BASE_REF") or (
+            "not pinned: verify_repo runs nothing until the operator sets ADVERSARY_GATE_BASE_REF"
+            if _pin_required() else "chosen by the agent (not pinned)"),
         "baseline_pin": _pin_kind(os.environ.get("ADVERSARY_GATE_BASE_REF")),
         "baseline_pin_required": _pin_required(),
         "python": os.environ.get("ADVERSARY_GATE_PYTHON") or sys.executable,

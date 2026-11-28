@@ -51,8 +51,10 @@ def _git_repo(root: Path) -> Path:
     (repo / "test_calc.py").write_text(TESTS)
     # The base is "pushed": an agent-chosen baseline must be on a
     # remote-tracking branch (3.0.11).
+    # origin/HEAD names the default branch, as a clone sets it (3.1.0).
     for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "base"],
-                 ["update-ref", "refs/remotes/origin/main", "HEAD"]):
+                 ["update-ref", "refs/remotes/origin/main", "HEAD"],
+                 ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]):
         subprocess.run(["git", "-C", str(repo), *args], check=True, env={**os.environ, **GIT_ENV})
     return repo
 
@@ -133,7 +135,7 @@ class TestAPinIsTheOperators(unittest.TestCase):
         self.assertEqual(result["baseline_sha"], head)
         self.assertEqual(result["baseline_chosen_by"], "operator")
         self.assertTrue(result["baseline_pin"].startswith("ref name, remote-tracking only"))
-        self.assertIs(result["baseline_pin_required"], False)
+        self.assertIs(result["baseline_pin_required"], True)
         self.assertEqual(policy["baseline_pin"], result["baseline_pin"])
 
     def test_an_older_pushed_commit_is_not_the_agents_baseline(self):
@@ -147,6 +149,7 @@ class TestAPinIsTheOperators(unittest.TestCase):
             self._git(repo, "add", "-A")
             self._git(repo, "commit", "-qm", "more")
             self._git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+            os.environ["ADVERSARY_GATE_REQUIRE_PINNED_BASE"] = "0"
             with mock.patch.object(mcp_server, "prepare") as never:
                 older = mcp_server.verify_repo(str(repo), base_ref=root_commit)
             never.assert_not_called()
@@ -157,7 +160,7 @@ class TestAPinIsTheOperators(unittest.TestCase):
                 self._git(repo, "reset", "-q", "--hard", root_commit)
                 mcp_server.verify_repo(str(repo))
         self.assertEqual(older["decision"], "inconclusive")
-        self.assertIn("older than", older["reason"])
+        self.assertIn("neither a remote's default branch", older["reason"])
         self.assertEqual(reached.call_count, 2)
 
 

@@ -179,6 +179,39 @@ def _walk_into(here: Path, dirs: List[str]) -> List[str]:
     return sorted(d for d in dirs if d not in _SKIP_DIRS and not (venv and d in _VENV_PARTS))
 
 
+#: Files whose effect no test run shows (3.1.0): what CI, a hook, an editor or
+#: an installer runs later, outside the gate, and who reviews. The workflows
+#: themselves are on the denylist above.
+RUN_ELSEWHERE = (
+    "CODEOWNERS", "*/CODEOWNERS",
+    ".pre-commit-config.yaml", ".pre-commit-config.yml", ".pre-commit-hooks.yaml",
+    "requirements*.txt", "*/requirements*.txt", "constraints*.txt", "*/constraints*.txt",
+    "Pipfile", "*.lock",
+    ".github/*", ".vscode/*", ".claude/*", ".cursor/*", ".idea/*", ".devcontainer/*",
+    ".envrc", ".gitmodules", ".gitattributes",
+)
+
+
+def changed_outside_tests(baseline_dir: Path, patch_dir: Path) -> List[str]:
+    """Files of :data:`RUN_ELSEWHERE` the patch added, changed or removed, relative."""
+    def held(root: Path) -> dict:
+        found = {}
+        for current, dirs, files in os.walk(root):
+            here = Path(current)
+            dirs[:] = _walk_into(here, dirs)
+            for name in files:
+                rel = (here / name).relative_to(root).as_posix()
+                if any(fnmatch.fnmatchcase(rel, pattern) for pattern in RUN_ELSEWHERE):
+                    try:
+                        found[rel] = (here / name).read_bytes()
+                    except OSError:
+                        found[rel] = None
+        return found
+
+    before, after = held(Path(baseline_dir)), held(Path(patch_dir))
+    return sorted(rel for rel in set(before) | set(after) if before.get(rel) != after.get(rel))
+
+
 def in_virtualenv(root: Path, rel: str) -> bool:
     """True when ``rel`` lies in a virtualenv's own parts (:data:`_VENV_PARTS`)."""
     parts = PurePosixPath(str(rel).replace("\\", "/")).parts

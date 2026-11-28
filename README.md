@@ -10,6 +10,8 @@
 
 A fail-closed verification gate for patches written by AI coding agents. It runs your tests on the baseline and on the patch, mutation-tests only the lines the patch wrote, and answers `MERGE`, `BLOCK` or `INCONCLUSIVE` — where **uncertainty is a first-class result** instead of a silent approval. CLI, GitHub Action and MCP server.
 
+**What it is, and what it is not.** It measures a patch against a baseline and will not answer MERGE without evidence: whatever it could not measure comes back INCONCLUSIVE, and every number in the answer can be re-derived from the artefacts it records. It trusts what the operator sets (the baseline, the policy, the interpreter) and nothing the patch sets. It is not a security sandbox: bubblewrap contains careless tests, not hostile ones ([execution boundary](docs/EXECUTION_BOUNDARY.md)). And it is no more independent than the place it runs: an agent that can write the gate's interpreter, its policy, the MCP client's configuration or the repository's `.git`, or push to the branch the baseline names, can change the answer. Over MCP the answer goes back to the agent, which may report it wrongly or not ask at all: only a required check it cannot skip enforces anything. Run the gate where the agent cannot reach it, such as a CI runner, another user or a container, and protect the base branch (see [Rolling it out](#rolling-it-out)).
+
 **Python only, for now.** It measures Python/pytest repositories; on other stacks it runs your suite via `--test-command` but answers `INCONCLUSIVE`, never `MERGE` — see [Language support](docs/LANGUAGE_SUPPORT.md).
 
 ```bash
@@ -446,9 +448,9 @@ Tools: `verify_repo(repo, claims?, pytest_args?, base_ref?)` and `gate_policy()`
 | Variable | Why the agent may not set it |
 |---|---|
 | `ADVERSARY_GATE_POLICY` | gate flags (`--sandbox bwrap`, `--triage jev`, which sends the diff out of the machine, see below; floors). An agent that can pass `--coverage-floor 0` grades itself. Evidence flags here are refused, and so is a flag not spelled out in full (3.0.18). |
-| `ADVERSARY_GATE_BASE_REF` | the baseline **is** the oracle: an agent could commit a rewritten test and name that commit as the base. Unpinned, the agent's `base_ref` (default `HEAD`) must already be on a remote-tracking branch — a commit the agent made locally is refused with `inconclusive` and nothing runs (3.0.11; before, any commit was taken) — and be a remote tip or the point where `HEAD` left one (3.0.18). That narrows which commits an agent can name; it does not make the choice the operator's, so pin the baseline when it matters; the answer says `"baseline_chosen_by": "agent"`. An agent that can push, write `.git/refs/remotes` or move `HEAD` itself gets past that check. **Pin a commit id or a remote-tracking ref (`origin/main`)**: a pin on a local branch, a tag or `HEAD` moves when the agent commits or tags, so it is refused with `inconclusive` unless `ADVERSARY_GATE_ALLOW_LOCAL_PIN=1` says the agent cannot write the repository (3.0.18). Pinning names the baseline; it is not a defence against an agent that can write the repository's `.git` (its refs, objects or configuration) — run such an agent where it cannot, as with any code that runs with your privileges. |
+| `ADVERSARY_GATE_BASE_REF` | the baseline **is** the oracle: an agent could commit a rewritten test and name that commit as the base. **Required since 3.1.0**: unset, `verify_repo` answers `inconclusive` and runs nothing. With the requirement turned off (below), the agent's `base_ref` (default `HEAD`) must be the tip of a remote's default branch (`refs/remotes/<remote>/HEAD`, which a clone sets) or the point where `HEAD` left it; a local commit, an older pushed one or another branch's tip is refused and nothing runs. That narrows which commits an agent can name; it does not make the choice the operator's: the answer says `"baseline_chosen_by": "agent"`, and an agent that can push, write `.git` or move `HEAD` itself gets past that check. **Pin a commit id or a remote-tracking ref (`origin/main`)**: a pin on a local branch, a tag or `HEAD` moves when the agent commits or tags, so it is refused with `inconclusive` unless `ADVERSARY_GATE_ALLOW_LOCAL_PIN=1` says the agent cannot write the repository (3.0.18). Pinning names the baseline; it is not a defence against an agent that can write the repository's `.git` (its refs, objects or configuration) — run such an agent where it cannot, as with any code that runs with your privileges. |
 | `ADVERSARY_GATE_PYTHON` | the interpreter's site-packages are harness too — a plugin installed there runs inside pytest. Use one the agent cannot write to. |
-| `ADVERSARY_GATE_REQUIRE_PINNED_BASE` | `1` makes the pin above mandatory: without `ADVERSARY_GATE_BASE_REF`, `verify_repo` answers `inconclusive` and runs nothing, rather than judge against a baseline the agent named. Off by default, so servers that rely on `base_ref` keep working; `gate_policy` reports it as `baseline_pin_required`. |
+| `ADVERSARY_GATE_REQUIRE_PINNED_BASE` | the pin above is mandatory by default (3.1.0; it was opt-in before): without `ADVERSARY_GATE_BASE_REF`, `verify_repo` answers `inconclusive` and runs nothing, rather than judge against a baseline the agent named. Only `0`, `false` or `no` turns that off, for a server that relies on `base_ref`; `gate_policy` reports it as `baseline_pin_required`. |
 
 `pytest_args` accepts test paths only; an option (`-p evil`) is refused. The shipped Hermes skill tells the agent to call the gate before saying "done", to fix code rather than tests on `block`, to never report `inconclusive` as success, and to promote a self-written skill only on `merge`.
 
@@ -507,7 +509,15 @@ adversary-gate ... --diff change.diff --triage jev     # --triage-threshold 0.70
 2. **Keep the policy where the agent cannot write it.** The floors and flags
    live in the workflow file; protect it (CODEOWNERS, branch protection). An
    agent that can edit them, or pass `--coverage-floor 0`, grades itself.
-3. **Then make it required**, and route `INCONCLUSIVE` to a person rather than
+3. **Keep the baseline where the agent cannot write it either.** Every
+   answer is relative to the base branch: a bug pushed there together with a
+   test that agrees with it is the baseline from then on, and later patches
+   are measured against it. Protect that branch (no direct push, no
+   force-push, no bypass for the agent's token), give the agent a token for
+   its own branches only. The Action pins the pull request's own base commit;
+   over MCP, pin the protected branch (`origin/main`), since a commit id
+   pinned for good ages and the diff fills with other people's changes.
+4. **Then make it required**, and route `INCONCLUSIVE` to a person rather than
    to a red X (`small-change: review` for changes too small to measure).
 
 This is a summary, not legal advice; the [LICENSE](LICENSE) and [NOTICE](NOTICE)

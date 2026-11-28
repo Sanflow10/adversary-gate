@@ -33,12 +33,14 @@ from adversary_gate.core.gate import (
     Gate, GateConfig, added_test_files, rewritten_test_files, suite_oracle_tree, transplant_tree,
 )
 from adversary_gate.core.metrics import compute_metrics, format_report
+from adversary_gate.core.path_policy import changed_outside_tests
 from adversary_gate.core.types import (
     AcceptanceCriterion,
     AggressionLevel,
     BugKind,
     CriticClaim,
     Decision,
+    FailureClass,
     GateVerdict,
     Outcome,
 )
@@ -493,6 +495,11 @@ def _next_steps(decision, verdicts, full_codes, args, *, coverage_ratio, mutatio
             if v.oracle == "baseline" and "behaviour change is intended" in v.reason:
                 steps.append({"action": "human_review_test_edit", "file": v.claim.test_path,
                               "why": "the patch changed what a baseline test checks; only a human can accept that"})
+            elif v.classification is FailureClass.NEW_BUG:
+                # The test is the patch's own: what fails may be the code or the test.
+                steps.append({"action": "see_reason", "test": f"{v.claim.test_path}::{v.claim.test_id}",
+                              "why": f"{v.reason}: the test is new, so the error is in the code or "
+                                     "in the test itself; read its failure"})
             else:
                 steps.append({"action": "fix_code", "test": f"{v.claim.test_path}::{v.claim.test_id}",
                               "why": v.reason})
@@ -1948,6 +1955,24 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                 + (f" (+{len(claims_rewrote) - 5} more)" if len(claims_rewrote) > 5 else "")
                 + ": a test that rewrites the tree it is judged in makes its own passing "
                 "say nothing about the code as shipped; review those tests"
+            )
+
+        # Files no test run shows the effect of (3.1.0): the dependencies the
+        # tests did not install, a hook, CI, editor settings, who reviews.
+        # Named in the answer whatever it is; a MERGE goes to a person.
+        elsewhere = changed_outside_tests(Path(args.baseline), Path(args.patch))
+        if elsewhere:
+            mutation_detail["changed_outside_tests"] = elsewhere
+        if decision is Decision.MERGE and elsewhere:
+            decision = Decision.INCONCLUSIVE
+            unjudged_action = "see_reason"
+            unjudged_flags = []
+            unjudged_reason = (
+                f"every claim held, but the patch changes files that act outside the tests "
+                f"({', '.join(elsewhere[:3])}"
+                + (f" (+{len(elsewhere) - 3} more)" if len(elsewhere) > 3 else "")
+                + "): dependencies, hooks, CI, editor settings and review rules run or apply "
+                "later, where no test measured them; a person reviews them"
             )
 
         # The same when the patch also changes source (3.1.0): the mutants

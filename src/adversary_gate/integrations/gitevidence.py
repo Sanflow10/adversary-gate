@@ -92,6 +92,10 @@ class Evidence:
     #: The commit the baseline was read from, as an object id: what ``base_ref``
     #: resolved to when this run started.
     baseline_sha: str = ""
+    #: The git tree id of what was judged (3.1.0): equal to ``<commit>^{tree}``
+    #: of a commit that holds exactly these files, so the commit that lands can
+    #: be checked against the verdict.
+    patch_tree: str = ""
 
 
 #: Settings every git call of the gate carries. Object substitution
@@ -109,9 +113,11 @@ def _git_env(extra: Optional[dict] = None) -> dict:
     return {**os.environ, **(extra or {}), **_GIT_FIXED}
 
 
-def _git(repo: Path, *args: str, binary: bool = False, env: Optional[dict] = None):
+def _git(repo: Path, *args: str, binary: bool = False, env: Optional[dict] = None,
+         input: Optional[str] = None):
     proc = subprocess.run(
         ["git", *_GIT_CONFIG, "-C", str(repo), *args],
+        input=input,
         capture_output=True,
         text=not binary,
         env=_git_env(env),
@@ -253,6 +259,38 @@ def _write_tree(repo: Path, commit: str, dest: Path, object_format: str) -> None
             raise EvidenceError(f"unexpected mode {mode} for {rel!r} in the baseline tree")
 
 
+def _judged_tree(repo: Path, rels: Sequence[str], workdir: Path) -> str:
+    """The git tree id of ``rels`` as they are in the working tree now (3.1.0)."""
+    # Built by hand, not with ``git add``: that runs the clean filters the
+    # repository's config names, even with ``--attr-source``. A fresh index and
+    # an object directory of the run's own, so nothing is written to the
+    # repository; what a commit would hold: a path gone is left out, a link is
+    # its target, a submodule its checked-out commit.
+    env = {"GIT_INDEX_FILE": str(workdir / "tree-index"), "GIT_OBJECT_DIRECTORY": str(workdir / "tree-objects")}
+    (workdir / "tree-objects").mkdir()
+    files, entries = [], []
+    for rel in rels:
+        path = repo / rel
+        if path.is_symlink():
+            sha = _git(repo, "hash-object", "-w", "--stdin", env=env, input=os.readlink(path)).strip()
+            entries.append(("120000", sha, rel))
+        elif path.is_dir():
+            entries.append(("160000", _git(path, "rev-parse", "HEAD").strip(), rel))
+        elif path.is_file():
+            files.append(rel)
+    if any("\n" in rel for rel in files):
+        raise EvidenceError("a file name holds a newline: no tree id can be taken for it")
+    if files:
+        shas = _git(repo, "hash-object", "--no-filters", "-w", "--stdin-paths", env=env,
+                    input="".join(f"{rel}\n" for rel in files)).split()
+        entries += [("100755" if os.stat(repo / rel).st_mode & 0o111 else "100644", sha, rel)
+                    for rel, sha in zip(files, shas)]
+    if entries:
+        _git(repo, "update-index", "-z", "--add", "--index-info", env=env,
+             input="".join(f"{mode} {sha}\t{rel}\0" for mode, sha, rel in entries))
+    return _git(repo, "write-tree", env=env).strip()
+
+
 def _copy_files(repo: Path, dest: Path, rels: Sequence[str]) -> None:
     """Copy ``rels`` from the working tree, symlinks as symlinks.
 
@@ -385,6 +423,7 @@ def prepare(
     # Taken before the diff: the tree the gate judges must be the one the diff
     # describes, so every file is checked against this after it is copied.
     snapshot = _snapshot(repo, rels)
+    patch_tree = _judged_tree(repo, rels, workdir)
     diff_text = "".join(
         # --no-renames: a move written as "rename from/to" has no ---/+++ pair,
         # so the parser saw neither path and the path policy never ran on it.
@@ -473,4 +512,4 @@ def prepare(
             raise EvidenceError(
                 "coverage produced no report: " + (report.stderr or run.stderr)[-500:].strip()
             )
-    return Evidence(baseline, patch, diff, coverage_path, sorted(untracked), commit)
+    return Evidence(baseline, patch, diff, coverage_path, sorted(untracked), commit, patch_tree)

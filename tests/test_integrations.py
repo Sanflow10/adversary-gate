@@ -236,8 +236,10 @@ def _git_repo(root: Path) -> Path:
     (repo / "test_calc.py").write_text(TESTS)
     # The base is "pushed": an agent-chosen baseline must be on a
     # remote-tracking branch (3.0.11).
+    # origin/HEAD names the default branch, as a clone sets it (3.1.0).
     for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "base"],
-                 ["update-ref", "refs/remotes/origin/main", "HEAD"]):
+                 ["update-ref", "refs/remotes/origin/main", "HEAD"],
+                 ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]):
         subprocess.run(["git", "-C", str(repo), *args], check=True, env={**os.environ, **GIT_ENV})
     return repo
 
@@ -541,7 +543,8 @@ class TestTheCoveragePassRunsUnderThePolicy(unittest.TestCase):
         self.assertEqual(sees_host, "False")
 
     def test_the_policy_reaches_the_coverage_pass(self):
-        with mock.patch.dict(os.environ, {"ADVERSARY_GATE_POLICY": "--sandbox bwrap"}), \
+        with mock.patch.dict(os.environ, {"ADVERSARY_GATE_POLICY": "--sandbox bwrap",
+                                          "ADVERSARY_GATE_REQUIRE_PINNED_BASE": "0"}), \
                 mock.patch.object(mcp_server, "_agent_base", return_value=("HEAD", "")), \
                 mock.patch.object(mcp_server, "prepare", side_effect=EvidenceError("stop")) as fake:
             mcp_server.verify_repo(str(ROOT))
@@ -549,7 +552,8 @@ class TestTheCoveragePassRunsUnderThePolicy(unittest.TestCase):
 
     def test_timeout_seconds_reaches_the_coverage_pass(self):
         """It stayed at prepare's 600 s whatever the caller asked (3.0.11)."""
-        with mock.patch.object(mcp_server, "_agent_base", return_value=("HEAD", "")), \
+        with mock.patch.dict(os.environ, {"ADVERSARY_GATE_REQUIRE_PINNED_BASE": "0"}), \
+                mock.patch.object(mcp_server, "_agent_base", return_value=("HEAD", "")), \
                 mock.patch.object(mcp_server, "prepare", side_effect=EvidenceError("stop")) as fake:
             mcp_server.verify_repo(str(ROOT), timeout_seconds=7200)
         self.assertEqual(fake.call_args.kwargs.get("timeout"), 7200)
@@ -561,9 +565,10 @@ class TestVerifyRepoTool(unittest.TestCase):
         self.env = mock.patch.dict(os.environ, {"PYTHONPATH": str(ROOT / "src")})
         self.env.start()
         self.addCleanup(self.env.stop)
-        for name in ("ADVERSARY_GATE_POLICY", "ADVERSARY_GATE_BASE_REF", "ADVERSARY_GATE_PYTHON",
-                     "ADVERSARY_GATE_REQUIRE_PINNED_BASE"):
+        for name in ("ADVERSARY_GATE_POLICY", "ADVERSARY_GATE_BASE_REF", "ADVERSARY_GATE_PYTHON"):
             os.environ.pop(name, None)
+        # These judge the agent's own base_ref: the operator turned the pin off.
+        os.environ["ADVERSARY_GATE_REQUIRE_PINNED_BASE"] = "0"
 
     def test_a_baseline_the_agent_committed_itself_is_refused(self):
         """With no pin, the default ``HEAD`` made the agent's last commit the
@@ -664,8 +669,8 @@ class TestVerifyRepoTool(unittest.TestCase):
         self.assertEqual(result["decision"], "merge", result["reason"])
         self.assertEqual(result["baseline_chosen_by"], "operator")
 
-    def test_the_pin_is_not_required_by_default(self):
-        for value in ("", "0", "no"):
+    def test_only_an_explicit_no_turns_the_pin_off(self):
+        for value in ("0", "no", "false", " FALSE "):
             with self.subTest(value=value), \
                     mock.patch.dict(os.environ, {"ADVERSARY_GATE_REQUIRE_PINNED_BASE": value}):
                 policy = mcp_server.gate_policy()
@@ -685,7 +690,8 @@ class TestOverTheMcpProtocol(unittest.TestCase):
             params = StdioServerParameters(
                 command=sys.executable,
                 args=["-m", "adversary_gate.integrations.mcp_server"],
-                env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
+                # As an operator configures it: the baseline pinned (3.1.0).
+                env={**os.environ, "PYTHONPATH": str(ROOT / "src"), "ADVERSARY_GATE_BASE_REF": "origin/main"},
             )
             async with stdio_client(params) as (read, write):
                 async with ClientSession(read, write) as session:
@@ -748,6 +754,7 @@ class TestVerifyRepoTimeLimit(unittest.TestCase):
         self.addCleanup(self.env.stop)
         for name in ("ADVERSARY_GATE_POLICY", "ADVERSARY_GATE_BASE_REF", "ADVERSARY_GATE_PYTHON"):
             os.environ.pop(name, None)
+        os.environ["ADVERSARY_GATE_REQUIRE_PINNED_BASE"] = "0"
 
     @staticmethod
     def _default() -> int:
