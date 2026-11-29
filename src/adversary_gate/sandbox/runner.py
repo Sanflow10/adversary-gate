@@ -127,6 +127,9 @@ _AUTO: Dict[str, Tuple[str, str]] = {}
 _AUTO_LOCK = threading.Lock()
 
 
+_NOT_ON_PATH = "bwrap is not on PATH"
+
+
 def resolve_sandbox(sandbox: Optional[str], python: Optional[str] = None) -> Tuple[str, str]:
     # ``(the sandbox a run uses, why it is not bwrap)`` for the one requested.
     # ``auto`` is bwrap wherever bwrap can run the project's interpreter, and
@@ -143,15 +146,16 @@ def resolve_sandbox(sandbox: Optional[str], python: Optional[str] = None) -> Tup
             _AUTO[interpreter] = _probe_bwrap(interpreter)
         chosen, why = _AUTO[interpreter]
     if sandbox == "bwrap" and chosen != "bwrap":
-        raise ValueError(f"--sandbox bwrap (the default) cannot run here: {why}; install "
-                         "bubblewrap (apt install bubblewrap), or pass --sandbox none to run the "
-                         "tests unsandboxed, which the answer then records")
+        # Installing is the fix only where bwrap is missing; elsewhere the reason names it.
+        fix = "install bubblewrap (apt install bubblewrap), or " if why == _NOT_ON_PATH else ""
+        raise ValueError(f"--sandbox bwrap (the default) cannot run here: {why}; {fix}pass "
+                         "--sandbox none to run the tests unsandboxed, which the answer then records")
     return chosen, why
 
 
 def _probe_bwrap(interpreter: str) -> Tuple[str, str]:
     if not bwrap_available():
-        return "none", "bwrap is not on PATH"
+        return "none", _NOT_ON_PATH
     with tempfile.TemporaryDirectory(prefix="adversary-probe-") as scratch:
         argv = bwrap_prefix(Path(scratch), python=interpreter) + [interpreter, "-c", "pass"]
         try:

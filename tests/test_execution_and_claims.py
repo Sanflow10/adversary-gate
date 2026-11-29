@@ -693,7 +693,8 @@ class TestExecutionOptions(unittest.TestCase):
     def test_python_is_used_and_recorded(self):
         marker = self.root / "used"
         python = _wrapper_python(self.root, marker)
-        code, payload = _run_cli(self.root, *self.base, "--python", str(python))
+        # Under /tmp, which bwrap hides: tests/test_sandbox_required.py has that refusal.
+        code, payload = _run_cli(self.root, *self.base, "--python", str(python), "--sandbox", "none")
         self.assertEqual(code, EXIT_MERGE, payload)
         self.assertEqual(payload["execution"]["python"], str(python))
         self.assertTrue(marker.exists())

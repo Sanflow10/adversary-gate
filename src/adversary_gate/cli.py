@@ -44,8 +44,7 @@ from adversary_gate.core.types import (
     GateVerdict,
     Outcome,
 )
-from adversary_gate.sandbox.runner import (SandboxResult, build_target, bwrap_available,
-                                           resolve_sandbox, run_test, summary_lines)
+from adversary_gate.sandbox.runner import (SandboxResult, build_target, resolve_sandbox, run_test, summary_lines)
 from adversary_gate.verifiers.coverage import (
     UnparseableDiff,
     covered_diff_ratio,
@@ -1292,15 +1291,6 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
             raise ValueError(
                 "--require-network-isolation was given but ADVERSARY_NETWORK_ISOLATED "
                 "is not '1'; run inside an outer sandbox that has isolated the network"
-            )
-
-        if args.sandbox == "bwrap" and not bwrap_available():
-            # Checked before anything executes: asking for isolation and
-            # quietly not getting it is the failure mode this flag exists to
-            # prevent.
-            raise ValueError(
-                "--sandbox bwrap was requested but 'bwrap' is not on PATH; "
-                "install bubblewrap (apt install bubblewrap) or drop the flag"
             )
 
         triage_record: Optional[Dict[str, Any]] = None

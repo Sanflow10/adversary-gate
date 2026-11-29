@@ -194,11 +194,13 @@ class TestTheReportRecordsItsRules(unittest.TestCase):
         """The refusal moved above triage (3.0.18); it still answers exit 3."""
         fake = _FakeJev(_answer())
         self.addCleanup(fake.close)
-        from adversary_gate import cli
+        from adversary_gate.sandbox import runner
+        self.addCleanup(runner._AUTO.clear)
+        runner._AUTO.clear()
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             self._tree(root)
-            with mock.patch.object(cli, "bwrap_available", return_value=False), \
+            with mock.patch.object(runner, "bwrap_available", return_value=False), \
                     mock.patch.dict(os.environ, {"TYPESAFE_API_KEY": "sk-test"}), \
                     contextlib.redirect_stdout(io.StringIO()), \
                     contextlib.redirect_stderr(io.StringIO()) as err:
@@ -209,7 +211,7 @@ class TestTheReportRecordsItsRules(unittest.TestCase):
                     "--triage", "jev", "--triage-endpoint", fake.url, "--sandbox", "bwrap",
                 ])
         self.assertEqual(code, 3, err.getvalue())
-        self.assertIn("bwrap", err.getvalue())
+        self.assertIn("bwrap is not on PATH; install bubblewrap", err.getvalue())
         self.assertEqual(fake.requests, [])
 
 

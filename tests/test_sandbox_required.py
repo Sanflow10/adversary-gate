@@ -68,6 +68,32 @@ class TestTheDefaultRefuses(_NoBwrap):
         self.assertIn(REFUSED, err.getvalue())
 
 
+class TestWhereBwrapIsThere(unittest.TestCase):
+    def setUp(self):
+        self.addCleanup(runner._AUTO.clear)
+        runner._AUTO.clear()
+
+    def test_installing_it_is_not_the_advice(self):
+        hidden = "bwrap could not run /tmp/x/python: No such file or directory"
+        with mock.patch.object(runner, "_probe_bwrap", return_value=("none", hidden)):
+            with self.assertRaises(ValueError) as refused:
+                runner.resolve_sandbox("bwrap", "/tmp/x/python")
+        self.assertEqual(str(refused.exception), (
+            f"--sandbox bwrap (the default) cannot run here: {hidden}; pass --sandbox none to run the "
+            "tests unsandboxed, which the answer then records"))
+
+    @unittest.skipUnless(runner.bwrap_available(), "bwrap not installed")
+    def test_the_probe_names_what_bwrap_said(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            hidden = Path(directory) / "python"  # under /tmp, which the sandbox replaces
+            hidden.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+            hidden.chmod(0o755)
+            chosen, why = runner._probe_bwrap(str(hidden))
+        self.assertEqual(chosen, "none")
+        self.assertIn(str(hidden), why)
+        self.assertNotEqual(why, runner._NOT_ON_PATH)
+
+
 class TestTheActionPassesItsInputAlways(unittest.TestCase):
     def test_none_reaches_the_pass_and_the_gate(self):
         # The gate's default is bwrap: an input left out would judge under another sandbox.
