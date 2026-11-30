@@ -23,8 +23,10 @@ def entry_points(**kw):
     if kw:
         raise TypeError("entry_points() got an unexpected keyword argument 'group'")
     eps = _real()
+    if isinstance(eps, dict):  # 3.10 and 3.11 group them already
+        return {g: list(v) for g, v in eps.items()}
     groups = {}
-    for e in eps.select() if hasattr(eps, "select") else eps:
+    for e in eps:
         groups.setdefault(e.group, []).append(e)
     return groups
 m.entry_points = entry_points
