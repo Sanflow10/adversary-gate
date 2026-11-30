@@ -281,35 +281,47 @@ _SHADOW_SUFFIXES = (".py", ".pyc", ".so", ".pyd")
 #: by name at start-up. Asked from ``/``, so the repository under judgement is
 #: not on the path; not ``-I``, which drops the user site where ``pip install
 #: --user`` puts the plugins, and not ``-P``, which 3.10 does not have.
+#: ``entry_points(group=...)`` is 3.10's: 3.8 and 3.9 raised on it, and the
+#: check ran with no names. The first line says the interpreter ran at all.
+_QUERY_RAN = "ag-query-ran"
 _PLUGIN_QUERY = (
+    f"print({_QUERY_RAN!r})\n"
     "from importlib.metadata import entry_points\n"
-    "print('\\n'.join(sorted({e.value.split(':')[0].split('.')[0] "
-    "for e in entry_points(group='pytest11')})))\n"
+    "eps = entry_points()\n"
+    "eps = eps.select(group='pytest11') if hasattr(eps, 'select') else eps.get('pytest11', ())\n"
+    "print('\\n'.join(sorted({e.value.split(':')[0].split('.')[0] for e in eps})))\n"
 )
 
 
 @functools.lru_cache(maxsize=8)
-def plugin_modules(python: Optional[str] = None) -> frozenset:
+def plugin_modules(python: Optional[str] = None) -> Optional[frozenset]:
     """Modules of the pytest plugins installed for ``python`` (3.0.15).
 
     pytest loads each of them by name, and ``python -m pytest`` puts the tree
     first on ``sys.path``: a ``pytest_ordering.py`` the patch added at the root
     ran in place of the installed plugin, cleared the one failure that showed
     the bug, and the patch merged. Asked of the interpreter that runs the
-    tests, not of the gate's; an interpreter that cannot answer adds nothing,
+    tests, not of the gate's; one that cannot run adds nothing,
     and its tests do not run either.
     """
+    # One that ran and did not answer is None: it runs the tests all the same.
     try:
         proc = subprocess.run([python or sys.executable, "-c", _PLUGIN_QUERY],
                               capture_output=True, text=True, timeout=60, cwd=os.sep)
+    except subprocess.TimeoutExpired:
+        return None
     except (OSError, subprocess.SubprocessError):
         return frozenset()
-    if proc.returncode != 0:
+    lines = proc.stdout.split()
+    if lines[:1] != [_QUERY_RAN]:
         return frozenset()
-    return frozenset(line for line in proc.stdout.split() if line.isidentifier())
+    if proc.returncode != 0:
+        return None
+    return frozenset(line for line in lines[1:] if line.isidentifier())
 
 
 _FIND_QUERY = (
+    f"print({_QUERY_RAN!r})\n"
     "import importlib.util, os, sys, sysconfig\n"
     "sys.path = [p for p in sys.path if p]\n"
     "paths = sysconfig.get_paths()\n"
@@ -331,7 +343,8 @@ _FIND_QUERY = (
 
 
 @functools.lru_cache(maxsize=32)
-def installed_modules(python: Optional[str], pythonpath: Optional[str], names: Tuple[str, ...]) -> Dict[str, str]:
+def installed_modules(python: Optional[str], pythonpath: Optional[str],
+                      names: Tuple[str, ...]) -> Optional[Dict[str, str]]:
     """Which of ``names`` ``python`` imports from outside the tree, and from where (3.1.0)."""
     # Asked from ``/`` as for the plugins, with the PYTHONPATH the runs get:
     # a module the tests import from there is one the patch can stand in for.
@@ -340,18 +353,24 @@ def installed_modules(python: Optional[str], pythonpath: Optional[str], names: T
     # namespace), "?" one the interpreter could not look up; both differ from
     # anything the patch adds. The standard library's own directory is left to
     # the rule above, which keeps CPython's ``test`` package free as it always
-    # has. An interpreter that cannot answer adds nothing.
+    # has. An interpreter that cannot run adds nothing; one that ran and did
+    # not answer is None, as for the plugins.
     env = dict(os.environ)
     if pythonpath is not None:
         env["PYTHONPATH"] = pythonpath
     try:
         proc = subprocess.run([python or sys.executable, "-c", _FIND_QUERY, *names], env=env,
                               capture_output=True, text=True, timeout=60, cwd=os.sep)
+    except subprocess.TimeoutExpired:
+        return None
     except (OSError, subprocess.SubprocessError):
         return {}
-    if proc.returncode != 0:
+    lines = proc.stdout.splitlines()
+    if lines[:1] != [_QUERY_RAN]:
         return {}
-    rows = (line.partition("\t") for line in proc.stdout.splitlines())
+    if proc.returncode != 0:
+        return None
+    rows = (line.partition("\t") for line in lines[1:])
     return {name: where for name, _, where in rows if name in names}
 
 
@@ -499,10 +518,15 @@ def _shadowing_drift(baseline_dir: Path, patch_dir: Path, python: Optional[str] 
     standard-library name and a common test directory); a file is compared.
     """
     dirs = _plain_directories(baseline_dir) | _plain_directories(patch_dir)
+    found: List[PathViolation] = []
+    unanswered = "ran but did not answer, so a module the patch adds under that name was not checked"
     plugins = plugin_modules(python)
+    if plugins is None:
+        found.append(PathViolation(python or sys.executable, "the interpreter that runs the tests was asked "
+                                                             f"for its pytest plugins: it {unanswered}"))
+        plugins = frozenset()
     before = _shadowing(baseline_dir, dirs, plugins)
     after = _shadowing(patch_dir, dirs, plugins)
-    found: List[PathViolation] = []
     for name in sorted(after):
         why = "would be imported in place of the module of that name"
         if name not in before:
@@ -546,6 +570,11 @@ def _shadowing_drift(baseline_dir: Path, patch_dir: Path, python: Optional[str] 
               if stems[rel] in kept and _relative_dir(PurePosixPath(rel).parent) in front}
     asked = tuple(sorted(set(stems.values())))
     installed = installed_modules(python, pythonpath, asked) if asked else {}
+    if installed is None:
+        found.append(PathViolation(python or sys.executable,
+                                   f"the interpreter that runs the tests was asked where it imports {', '.join(asked)} "
+                                   f"from: it {unanswered}"))
+        installed = {}
     for rel in sorted(added):
         stem = stems[rel]
         if rel in shadow:
