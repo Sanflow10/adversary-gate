@@ -205,7 +205,7 @@ def changed_outside_tests(baseline_dir: Path, patch_dir: Path) -> List[str]:
                     try:
                         found[rel] = (here / name).read_bytes()
                     except OSError:
-                        found[rel] = None
+                        found[rel] = object()  # unreadable is never "unchanged"
         return found
 
     before, after = held(Path(baseline_dir)), held(Path(patch_dir))
@@ -449,7 +449,7 @@ def _named_by_harness(root: Path) -> set:
                             words.update(part for word in re.split(r"[\s,]+", value)
                                          for part in word.strip("'\"[]").split("/"))
             except OSError:
-                continue
+                pass  # unreadable names nothing
     return words
 
 
@@ -565,7 +565,7 @@ def _shadowing_drift(baseline_dir: Path, patch_dir: Path, python: Optional[str] 
         try:
             front.add(_relative_dir(Path(patch_dir, entry).resolve().relative_to(Path(patch_dir).resolve())))
         except ValueError:
-            continue
+            pass  # outside the tree
     shadow = {rel for rel in added
               if stems[rel] in kept and _relative_dir(PurePosixPath(rel).parent) in front}
     asked = tuple(sorted(set(stems.values())))

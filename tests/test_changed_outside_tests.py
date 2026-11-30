@@ -62,7 +62,7 @@ class TestWhichFiles(unittest.TestCase):
 
 
 class TestTheAnswer(unittest.TestCase):
-    def _gate(self, extra_base: dict, extra_patch: dict, fix: str = FIX):
+    def _gate(self, extra_base: dict, extra_patch: dict, fix: str = FIX, flags=()):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for side, code, extra in (("baseline", BASE, extra_base), ("patch", fix, extra_patch)):
@@ -77,7 +77,7 @@ class TestTheAnswer(unittest.TestCase):
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
                 code = main(["--baseline", str(root / "baseline"), "--patch", str(root / "patch"),
                              "--claim", "tests/test_calc.py::test_ops", "--diff", str(root / "change.diff"),
-                             "--coverage-json", str(root / "cov.json"), "--python", sys.executable])
+                             "--coverage-json", str(root / "cov.json"), "--python", sys.executable, *flags])
             return code, json.loads(out.getvalue())
 
     def test_a_fix_with_a_hook_goes_to_a_person(self):
@@ -89,6 +89,7 @@ class TestTheAnswer(unittest.TestCase):
             "review rules run or apply later, where no test measured them; a person reviews them"))
         self.assertEqual(payload["mutation"]["changed_outside_tests"], [".pre-commit-config.yaml", "CODEOWNERS"])
         self.assertTrue(payload["fix_proven"])
+        self.assertEqual(payload["next_steps"], [{"action": "see_reason", "flags": [], "why": payload["reason"]}])
 
     def test_the_same_fix_alone_merges(self):
         for extra in ({}, {"CODEOWNERS": "* @x\n"}):  # one both sides hold alike is no change
@@ -105,11 +106,14 @@ class TestTheAnswer(unittest.TestCase):
         self.assertEqual(payload["mutation"]["changed_outside_tests"], ["CODEOWNERS"])
 
     def test_more_than_three_are_counted(self):
-        extra = {f"requirements-{i}.txt": "a==1\n" for i in range(4)}
-        code, payload = self._gate({}, extra)
+        # Four files count against diff coverage: the floor would answer first.
+        extra = {rel: "* @x\n" for rel in ("CODEOWNERS", "docs/CODEOWNERS", "src/CODEOWNERS")}
+        code, payload = self._gate({}, {**extra, ".pre-commit-config.yaml": "repos: []\n"},
+                                   flags=("--coverage-floor", "0"))
         self.assertEqual(code, EXIT_INCONCLUSIVE, payload["reason"])
-        self.assertIn("(requirements-0.txt, requirements-1.txt, requirements-2.txt (+1 more))",
-                      payload["reason"])
+        self.assertTrue(payload["reason"].startswith(
+            "every claim held, but the patch changes files that act outside the tests "
+            "(.pre-commit-config.yaml, CODEOWNERS, docs/CODEOWNERS (+1 more)): "), payload["reason"])
 
 
 if __name__ == "__main__":
