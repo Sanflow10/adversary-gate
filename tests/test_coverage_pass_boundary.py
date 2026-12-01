@@ -27,6 +27,12 @@ _COMMAND = (f"{sys.executable} -c \"import os, sys; "
 
 
 class _Pass(unittest.TestCase):
+    def _needs_bwrap(self) -> None:
+        # Asked when the test runs, not when it is collected: a probe that
+        # raises then fails this test instead of hiding the file from pytest.
+        if resolve_sandbox("auto", sys.executable)[0] != "bwrap":
+            self.skipTest("bwrap cannot run here")
+
     def _repo(self, test_body: str = "") -> Path:
         root = Path(tempfile.mkdtemp(prefix="ag-boundary-"))
         self.addCleanup(shutil.rmtree, root, True)
@@ -84,15 +90,17 @@ class TestAPassWithNoSandboxSaysSo(_Pass):
         self.assertIn("::warning title=AdversaryGate::the coverage pass runs the patch's tests "
                       "with no sandbox", out)
 
-    @unittest.skipUnless(resolve_sandbox("auto", sys.executable)[0] == "bwrap", "bwrap cannot run here")
     def test_a_sandboxed_pass_says_nothing(self):
+        self._needs_bwrap()
         code, out, err = self._run(self._repo(), "--sandbox", "bwrap", env={"GITHUB_ACTIONS": "true"})
         self.assertEqual(code, 0, err)
         self.assertNotIn("no sandbox", err + out)
 
 
-@unittest.skipUnless(resolve_sandbox("auto", sys.executable)[0] == "bwrap", "bwrap cannot run here")
 class TestTheRepositorysGitIsReadOnly(_Pass):
+    def setUp(self):
+        self._needs_bwrap()
+
     def test_a_test_cannot_write_into_git(self):
         repo = self._repo("\n\ndef test_git():\n"
                           "    import pytest\n"

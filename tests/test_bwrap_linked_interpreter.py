@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -55,6 +56,14 @@ class TestTheLinks(_Chain):
         found = _links_on_the_way(str(self.top / "a" / "x"))  # returns, as the kernel gives up
         self.assertEqual({link for _, link in found}, {str(self.top / "a"), str(self.top / "b")})
 
+    def test_with_no_python_named_the_gates_own_is_followed(self):
+        if not shutil.which("bwrap"):
+            self.skipTest("bwrap not installed")
+        with mock.patch.object(sys, "executable", self.python):
+            argv = bwrap_prefix(self.repo)
+        self.assertIn(["--symlink", "real", str(self.top / "link")],
+                      [argv[i:i + 3] for i in range(len(argv) - 2)])
+
     def test_the_folder_of_a_link_is_not_bound(self):
         argv = bwrap_prefix(self.repo, python=self.python) if shutil.which("bwrap") else []
         if not argv:
@@ -65,8 +74,13 @@ class TestTheLinks(_Chain):
                       [argv[i:i + 3] for i in range(len(argv) - 2)])
 
 
-@unittest.skipUnless(_bwrap_runs(), "bwrap cannot run in this environment")
 class TestItRuns(_Chain):
+    def setUp(self):
+        # Asked here, not at collection: a probe that raises fails this test
+        # instead of hiding the file from pytest.
+        if not _bwrap_runs():
+            self.skipTest("bwrap cannot run in this environment")
+        super().setUp()
     def test_the_interpreter_starts_inside(self):
         run = subprocess.run(bwrap_prefix(self.repo, python=self.python) + [self.python, "-c", "print('in')"],
                              capture_output=True, text=True)

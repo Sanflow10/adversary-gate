@@ -282,10 +282,11 @@ _SHADOW_SUFFIXES = (".py", ".pyc", ".so", ".pyd")
 #: not on the path; not ``-I``, which drops the user site where ``pip install
 #: --user`` puts the plugins, and not ``-P``, which 3.10 does not have.
 #: ``entry_points(group=...)`` is 3.10's: 3.8 and 3.9 raised on it, and the
-#: check ran with no names. The first line says the interpreter ran at all.
+#: check ran with no names. The first line says the interpreter ran at all;
+#: each query spells it out, so the module imports without ``_QUERY_RAN``.
 _QUERY_RAN = "ag-query-ran"
 _PLUGIN_QUERY = (
-    f"print({_QUERY_RAN!r})\n"
+    "print('ag-query-ran')\n"
     "from importlib.metadata import entry_points\n"
     "eps = entry_points()\n"
     "eps = eps.select(group='pytest11') if hasattr(eps, 'select') else eps.get('pytest11', ())\n"
@@ -321,7 +322,7 @@ def plugin_modules(python: Optional[str] = None) -> Optional[frozenset]:
 
 
 _FIND_QUERY = (
-    f"print({_QUERY_RAN!r})\n"
+    "print('ag-query-ran')\n"
     "import importlib.util, os, sys, sysconfig\n"
     "sys.path = [p for p in sys.path if p]\n"
     "paths = sysconfig.get_paths()\n"
