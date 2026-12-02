@@ -240,7 +240,9 @@ def bwrap_prefix(repo_dir: Path, python: Optional[str] = None,
 
     # pytest and any third-party plugin usually live in the *user* site, which
     # Python derives from $HOME -- and HOME is /tmp inside the guest, so the
-    # guest would look in /tmp/.local and die with "No module named pytest".
+    # guest would look in /tmp/.local and fail to import pytest. (The error's
+    # own words are not quoted here: a failing test's traceback prints this
+    # function, and _detect_harness_error would read them as pytest missing.)
     # Point PYTHONUSERBASE at the real user base, which is resolved at
     # interpreter start and so does not follow HOME, but bind only the parts
     # the interpreter needs: the user site-packages and the scripts directory.
