@@ -589,6 +589,16 @@ def run_test(
             shutil.rmtree(private_home, ignore_errors=True)
 
 
+def _what_was_reported(stdout: str, stderr: str) -> str:
+    """The output without the source lines a traceback quotes (3.1.0)."""
+    # pytest prints the failing function's code, indented or behind ">". An
+    # ``except MemoryError:`` or a comment naming an error there is code, not
+    # what happened, and it turned a killed mutant into a stillborn one. What
+    # was raised stays: "E   MemoryError", "python3: No module named pytest".
+    return "\n".join(line for line in f"{stdout}\n{stderr}".splitlines()
+                     if line[:1] not in (" ", "\t", ">"))
+
+
 def _detect_resource_death(exit_code: int, stdout: str, stderr: str) -> int:
     """A run the limits killed is not a test that failed (AG-024).
 
@@ -599,7 +609,7 @@ def _detect_resource_death(exit_code: int, stdout: str, stderr: str) -> int:
     """
     if exit_code != 1:
         return exit_code
-    combined = f"{stdout}\n{stderr}"
+    combined = _what_was_reported(stdout, stderr)
     if any(marker in combined for marker in RESOURCE_DEATH_MARKERS):
         return HARNESS_DIED
     return exit_code
@@ -650,7 +660,7 @@ def _detect_harness_error(exit_code: int, stdout: str, stderr: str) -> int:
     """
     if exit_code == 0:
         return exit_code
-    combined = f"{stdout}\n{stderr}".lower()
+    combined = _what_was_reported(stdout, stderr).lower()
     if "no module named pytest" in combined or "no module named 'pytest'" in combined:
         return 3
     if "pytest: error:" in combined:
