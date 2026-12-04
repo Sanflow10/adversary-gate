@@ -109,6 +109,8 @@ on the share the tests kill) takes at least 5. Then one of two things:
   small to measure at this floor ...; see next_steps`. The fix is proven; a
   person has to review the change (the Action's `small-change: review` passes
   the step with a warning for that, so keep a required review on the branch).
+  If a changed line has no mutant, as the `def` line of a new function, the
+  reason gives only the count and `small-change: review` does not apply.
 - **A mutant survived** (`0/3`, `2/3`): your test runs the line but does not
   check what the break changed. `next_steps` names the line. For a fix to
   `return max(0, price - price * pct / 100)`, `assert discount(100, 150) >= 0`

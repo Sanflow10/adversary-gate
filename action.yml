@@ -140,8 +140,9 @@ inputs:
   small-change:
     description: >-
       'fail' (default) or 'review'. A change too small to measure -- every
-      claim held, coverage met, all its mutants killed, but too few of them
-      for the strength floor -- is INCONCLUSIVE (exit 2).
+      claim held, coverage met, every changed line broken by a mutant and all
+      of them killed, but too few for the strength floor -- is INCONCLUSIVE
+      (exit 2).
       With 'review', that one case passes the step with a warning that a
       person must review the change, and review-required is 'true'; every
       other INCONCLUSIVE still fails. It never turns anything into a merge.
