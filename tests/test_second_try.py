@@ -6,10 +6,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from adversary_gate.verifiers import strength  # noqa: E402
 from adversary_gate.verifiers.strength import (  # noqa: E402
     _apply,
     _new_value_site,
@@ -107,8 +110,11 @@ class TestTheMeasure(unittest.TestCase):
 
     def test_a_value_that_makes_the_claims_hang_is_judged_once(self):
         # Nothing runs beside it, so there is no slow neighbour to rule out.
-        _result, detail = self._measure("LOW = 1\nTOP = 10\n", timeout_seconds=15,
-                                        first="    while limits.TOP is None:\n        pass\n")
+        # The clock stands still: a hang counts only when the unmutated run took
+        # under a third of the limit, and on a cold or slow machine it may not.
+        with mock.patch.object(strength, "time", SimpleNamespace(monotonic=lambda: 0.0)):
+            _result, detail = self._measure("LOW = 1\nTOP = 10\n", timeout_seconds=20, cpu_seconds=None,
+                                            first="    while limits.TOP is None:\n        pass\n")
         last = detail["mutants"][-1]
         self.assertEqual((last["replaces"], last["result"], last.get("by")), ("None", "killed", "timeout"), last)
         self.assertNotIn("rerun_alone", last)
