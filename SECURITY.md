@@ -43,8 +43,8 @@ Concretely, the report-worthy class includes:
 These are open, deliberate, and are **not** reports unless you can show one of
 them produces a `MERGE` it should not:
 
-- **The test code runs with your privileges.** The sandbox (on by default
-  where bubblewrap can run, `--sandbox bwrap` to require it) adds no
+- **The test code runs with your privileges.** The sandbox (bubblewrap, required
+  by default since 3.1.0; `--sandbox none` turns it off) adds no
   network, a private PID namespace, a private `/tmp`, a read-only system tree
   and a repository that is the only writable path (the coverage pass of the
   MCP tool and of the Action's `base-sha` mode also writes one fresh directory
@@ -66,7 +66,7 @@ them produces a `MERGE` it should not:
   write outside them -- a file in `/tmp`, the bytecode cache the runs share --
   and a later run can read it. With bubblewrap each run has its own `/tmp` and
   the cache is read-only. When `--sandbox auto` falls back to none, the answer
-  says so (`sandbox_note`); for untrusted patches require `--sandbox bwrap`.
+  says so (`sandbox_note`); for untrusted patches keep the default, `bwrap`.
 - **A claim written to recognise the measurement can still pass it.** The
   neutral copy that catches a claim reading the code has markers drawn at
   random, a random size and the file's own times (3.0.18), but a claim that

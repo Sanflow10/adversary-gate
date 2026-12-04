@@ -92,11 +92,11 @@ git worktree remove --force "$W/before"
 - **`--claim`**: replace it with the test that proves your fix (`path::test`).
 - **`--detach`** is there because `git worktree add` refuses a branch that is
   already checked out, and `main` usually is.
-- **The sandbox:** where bubblewrap (`bwrap`) is installed and can start, the
-  tests run inside it; where it is not (macOS, Android/Termux, some
-  containers), they run without one, with the same network and files as you.
-  Nothing is printed about it; the answer says which ran in
-  `execution.sandbox` and `execution.sandbox_note`.
+- **The sandbox:** the tests run inside bubblewrap (`bwrap`; on Debian and
+  Ubuntu, `apt install bubblewrap`). Where it is missing or cannot start (macOS,
+  Android/Termux, some containers) the gate stops with exit 3 and says why. Add
+  `--sandbox none` there: the tests then run with the same network and files as
+  you, and the answer records it in `execution.sandbox`.
 
 On a correct **one-line** fix the first answer is usually `exit 2` with
 `every claim held and the fix is proven, but suite strength's lower bound is ...`.
@@ -453,7 +453,7 @@ Tools: `verify_repo(repo, claims?, pytest_args?, base_ref?)` and `gate_policy()`
 
 | Variable | Why the agent may not set it |
 |---|---|
-| `ADVERSARY_GATE_POLICY` | gate flags (`--sandbox bwrap`, `--triage jev`, which sends the diff out of the machine, see below; floors). An agent that can pass `--coverage-floor 0` grades itself. Evidence flags here are refused, and so is a flag not spelled out in full (3.0.18). |
+| `ADVERSARY_GATE_POLICY` | gate flags (`--sandbox none` where bubblewrap cannot run, `--triage jev`, which sends the diff out of the machine, see below; floors). An agent that can pass `--coverage-floor 0` grades itself. Evidence flags here are refused, and so is a flag not spelled out in full (3.0.18). |
 | `ADVERSARY_GATE_BASE_REF` | the baseline **is** the oracle: an agent could commit a rewritten test and name that commit as the base. **Required since 3.1.0**: unset, `verify_repo` answers `inconclusive` and runs nothing. With the requirement turned off (below), the agent's `base_ref` (default `HEAD`) must be the tip of a remote's default branch (`refs/remotes/<remote>/HEAD`, which a clone sets) or the point where `HEAD` left it; a local commit, an older pushed one or another branch's tip is refused and nothing runs. That narrows which commits an agent can name; it does not make the choice the operator's: the answer says `"baseline_chosen_by": "agent"`, and an agent that can push, write `.git` or move `HEAD` itself gets past that check. **Pin a commit id or a remote-tracking ref (`origin/main`)**: a pin on a local branch, a tag or `HEAD` moves when the agent commits or tags, so it is refused with `inconclusive` unless `ADVERSARY_GATE_ALLOW_LOCAL_PIN=1` says the agent cannot write the repository (3.0.18). Pinning names the baseline; it is not a defence against an agent that can write the repository's `.git` (its refs, objects or configuration) — run such an agent where it cannot, as with any code that runs with your privileges. |
 | `ADVERSARY_GATE_PYTHON` | the interpreter's site-packages are harness too — a plugin installed there runs inside pytest. Use one the agent cannot write to. |
 | `ADVERSARY_GATE_REQUIRE_PINNED_BASE` | the pin above is mandatory by default (3.1.0; it was opt-in before): without `ADVERSARY_GATE_BASE_REF`, `verify_repo` answers `inconclusive` and runs nothing, rather than judge against a baseline the agent named. Only `0`, `false` or `no` turns that off, for a server that relies on `base_ref`; `gate_policy` reports it as `baseline_pin_required`. |

@@ -71,11 +71,11 @@ docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
   --read-only --tmpfs /tmp:rw,exec --tmpfs /home/gate:rw \
   --pids-limit 512 --memory 4g \
   -v "$PWD/throwaway":/work --entrypoint adversary-gate my-project-gate \
-  --baseline /work/baseline --patch /work/patch \
+  --sandbox none --baseline /work/baseline --patch /work/patch \
   --diff /work/changes.diff --coverage-json /work/coverage.json --discover-claims
 ```
 
-`--network none` is the boundary `--require-network-isolation` asks you to vouch for; inside it the declaration is true. A container shares the host's kernel: for code known to be hostile, a VM is the stronger boundary.
+`--sandbox none` is there because the image has no bubblewrap: the container is the sandbox here, and without the flag the gate refuses to start (3.1.0). `--network none` is the boundary `--require-network-isolation` asks you to vouch for; inside it the declaration is true. A container shares the host's kernel: for code known to be hostile, a VM is the stronger boundary.
 
 ### What a test cannot see, by construction
 

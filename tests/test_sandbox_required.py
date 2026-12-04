@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from adversary_gate.cli import EXIT_USAGE, main  # noqa: E402
-from adversary_gate.integrations import coverage_pass  # noqa: E402
+from adversary_gate.integrations import coverage_pass, mcp_server  # noqa: E402
 from adversary_gate.sandbox import runner  # noqa: E402
 
 WHY = "bwrap is not on PATH"
@@ -101,6 +101,23 @@ class TestTheActionPassesItsInputAlways(unittest.TestCase):
         self.assertNotIn('if [ "$AG_SANDBOX" != "none" ]', text)
         self.assertEqual(len(re.findall(r'(PASS|ARGS)\+=\(--sandbox "\$AG_SANDBOX"\)', text)), 2)
         self.assertRegex(text, r"sandbox:\n(.*\n)*?    default: 'bwrap'")
+
+
+class TestTheImageCanJudge(unittest.TestCase):
+    """The repository's image has no bubblewrap: every recipe for it says ``--sandbox none``."""
+
+    def test_the_policies_in_the_dockerfile(self):
+        text = (ROOT / "Dockerfile").read_text()
+        self.assertNotRegex(text, r"apt-get install[^\n]*bubblewrap")
+        policies = re.findall(r'(ENV|-e) ADVERSARY_GATE_POLICY="([^"]*)"', text)
+        self.assertEqual([how for how, _ in policies], ["ENV", "-e"])
+        for _, policy in policies:
+            self.assertEqual(mcp_server._boundary(policy.split())["sandbox"], "none")
+
+    def test_the_docker_run_recipe(self):
+        text = (ROOT / "docs" / "EXECUTION_BOUNDARY.md").read_text()
+        recipe = re.search(r"```bash\n(docker run .*?)```", text, re.S).group(1)
+        self.assertIn("--sandbox none", recipe)
 
 
 if __name__ == "__main__":

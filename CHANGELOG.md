@@ -152,6 +152,9 @@ that fails without the fix.
   install bubblewrap, or pass `--sandbox auto` (the old default) or
   `--sandbox none`, which the answer records. The Action now passes its
   `sandbox:` input to the coverage pass and the gate alike, `none` included.
+  The repository's Docker image has no bubblewrap and now sets
+  `ADVERSARY_GATE_POLICY="--sandbox none"`, the container being the sandbox; a
+  policy passed with `-e` replaces it and needs the flag too.
 - **Upgrading: the MCP server needs a pinned baseline.** `verify_repo` now
   runs nothing until the operator sets `ADVERSARY_GATE_BASE_REF` (a commit id
   or `origin/main`), and answers `inconclusive` saying so; before, the pin was
