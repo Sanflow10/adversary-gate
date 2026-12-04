@@ -176,7 +176,7 @@ that fails without the fix.
   required mutant, and INCONCLUSIVE when it survives, as an untested arm of a
   conditional expression already does. `next_steps` names the line.
 - `scripts/prepare_evidence.sh` runs the coverage command under the gate's
-  sandbox (new `--sandbox`, default `auto`) and minimal environment, on the
+  sandbox (new `--sandbox`, default `bwrap`) and minimal environment, on the
   interpreter `--python` names (default: `python3` on `PATH`). A command that
   relied on the caller's environment, or on the network, needs `--skip-coverage`
   and a report of its own.

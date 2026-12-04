@@ -217,9 +217,9 @@ on a line with no indent is read as the harness dying too.
 adversary-gate --baseline before --patch after \
       --test-path run_tests.sh --test-command "./run_tests.sh"
 
-# 2. every run is wrapped in bubblewrap by default wherever it can run
-#    (no network, private PID and /tmp, read-only system, only the repo
-#    writable); --sandbox bwrap refuses to start without it
+# 2. every run is wrapped in bubblewrap (no network, private PID and /tmp,
+#    read-only system, only the repo writable); this is the default, and the
+#    gate refuses to start where bubblewrap cannot run
 adversary-gate ... --sandbox bwrap
 
 # 3. both together -- the usual shape for a patch from someone else
@@ -244,7 +244,7 @@ Exit Codes for CI Integration:
 - `0` — **`MERGE`**: Every claim executed cleanly and cleared coverage & suite strength floors.
 - `1` — **`BLOCK`**: Regressions or collateral suite failures detected.
 - `2` — **`INCONCLUSIVE`**: Infrastructure error, missing test, missing coverage evidence, or weak suite (blocks merge).
-- `3` — **`USAGE_ERROR`**: Bad arguments, malformed JSON, or a coverage claim that was not declared as untrusted.
+- `3` — **`USAGE_ERROR`**: Bad arguments, malformed JSON, a coverage claim that was not declared as untrusted, or a sandbox that cannot run here. Nothing was judged.
 
 ---
 
