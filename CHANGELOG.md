@@ -128,6 +128,17 @@ that fails without the fix.
   test that prints one of those phrases on a line with no indent still reads
   as a harness error, which can make the answer INCONCLUSIVE. Tests:
   `test_quoted_source_is_not_an_error.py`.
+- **A new constant imported by name can merge.** A patch that adds
+  `TOP = 10` to one file and `from limits import TOP` to another was always
+  INCONCLUSIVE, "never judged": the line's only mutant deletes it, the import
+  breaks and no test runs. The same happened to
+  `DATA = Path(__file__).parent / "data"`, where `*` for `/` breaks the
+  import. When every mutant of such a line is stillborn, its value is now also
+  replaced by `None`: a kill answers for the line without entering the ratio,
+  a survivor is INCONCLUSIVE. Only for a line that does nothing but name
+  something its file did not have; a changed value of an existing name stays
+  INCONCLUSIVE when its mutants break the import, as since 3.0.12. Tests:
+  `test_second_try.py`.
 
 ### Changed
 

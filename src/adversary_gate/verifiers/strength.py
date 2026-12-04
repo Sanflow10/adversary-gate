@@ -55,6 +55,7 @@ import io
 import keyword
 import math
 import os
+import re
 import secrets
 import shutil
 import string
@@ -63,6 +64,7 @@ import time
 import tokenize
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, replace
+from itertools import chain
 from pathlib import Path
 from statistics import NormalDist
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
@@ -1290,6 +1292,41 @@ def _statement_sites(source: str, edited: set, operator_rows: set,
     return sites, sorted(set(uncovered))
 
 
+def _new_value_site(source: str, before: str, row: int) -> Optional[Mutation]:
+    """``None`` for the value on ``row``, when all the row does is name something ``before`` never had."""
+    lines = source.split("\n")
+    tree = ast.parse(source)
+    here = [node for node in ast.walk(tree) if isinstance(node, ast.stmt) and node.lineno == row]
+    # Alone on its line: ``TOP = 10; HOSTS = ["a"] + ["0.0.0.0/0"]`` would let
+    # the new name answer for the other one, and so would ``if x: TOP = 10``.
+    if len(here) != 1 or lines[row - 1][:here[0].col_offset].strip():
+        return None
+    node = here[0]
+    if isinstance(node, ast.Assign):
+        names = node.targets
+    elif isinstance(node, ast.AnnAssign) and node.value is not None:
+        names = [node.target]
+    else:
+        return None
+    known = set(re.findall(r"\w+", before))
+    if (not all(isinstance(name, ast.Name) and name.id not in known for name in names)
+            or any(isinstance(part, ast.NamedExpr) for part in ast.walk(node))
+            or ast.unparse(node.value) == "None"):
+        return None
+    value = node.value
+    return ((value.lineno, _char_col(lines, value.lineno, value.col_offset)),
+            (value.end_lineno, _char_col(lines, value.end_lineno, value.end_col_offset)), "None")
+
+
+def _unborn_rows(entries: Iterable[Mapping[str, Any]]) -> List[Tuple[str, int]]:
+    """``(file, line)`` of each line whose every mutant was stillborn."""
+    by_row: Dict[Tuple[str, int], List[object]] = {}
+    for m in entries:
+        if m.get("result") != "no-op":
+            by_row.setdefault((m["file"], m["line"]), []).append(m.get("result"))
+    return sorted(row for row, results in by_row.items() if all(r == "stillborn" for r in results))
+
+
 def _char_col(lines: List[str], row: int, byte_col: int) -> int:
     """``ast`` columns count UTF-8 bytes; :func:`_apply` splices characters."""
     return len(lines[row - 1].encode("utf-8")[:byte_col].decode("utf-8", errors="ignore"))
@@ -1593,6 +1630,7 @@ def measure_mutation_score(
         )
 
     originals: Dict[str, str] = {}
+    befores: Dict[str, str] = {}
     pairing: Dict[str, Dict[str, object]] = {}
     edited_rows: Dict[str, set] = {}
     by_line: Dict[Tuple[str, int], List[Mutation]] = {}
@@ -1638,6 +1676,7 @@ def measure_mutation_score(
         except (OSError, UnicodeDecodeError):
             continue
         originals[rel] = source
+        befores[rel] = before
         edited = changed_lines(before, source)
         if not edited:
             # Only lines removed: nothing the patch wrote is left to break. Said
@@ -1964,9 +2003,28 @@ def measure_mutation_score(
                 by_index = dict(pair for lane in lanes for pair in lane.result())
             outcomes = [by_index[i] for i in range(len(jobs))]
 
+        def _second_tries() -> Iterable[Tuple[Any, Tuple[Any, bool]]]:
+            # The loop below asks for these after the last planned mutant, when
+            # every result is in. Deleting ``HIGH = 10`` breaks ``from limits
+            # import HIGH`` and ``*`` for ``/`` breaks a path join on import: no
+            # test ran, and no test could be written that answered the line.
+            # Only a name the file did not have: a value old code reads changes
+            # what that code does, and a claim that breaks on ``None`` may not
+            # look at the part that changed (``HOSTS = ["a"] + ["0.0.0.0/0"]``).
+            for rel, row in _unborn_rows(detail["mutants"]):  # type: ignore[arg-type]
+                site = _new_value_site(originals[rel], befores[rel], row)
+                if site is None:
+                    continue
+                entry: Dict[str, object] = {"file": rel, "line": row, "replaces": "None",
+                                            "kind": "statement", "second_try": True}
+                detail["mutants"].append(entry)  # type: ignore[union-attr]
+                mutant = "\n".join(_apply(originals[rel].split("\n"), *site))
+                job = (entry, Path(rel), mutant, originals[rel])
+                yield job, (_attempt(work, job), False)
+
         counted = killed = 0
         survivors: List[str] = []
-        for job, (outcome, contended) in zip(jobs, outcomes):
+        for job, (outcome, contended) in chain(zip(jobs, outcomes), _second_tries()):
             entry = job[0]
             if not isinstance(outcome, BaseException) and contended and _ambiguous(outcome):
                 # Slowed or hung? Only a run with nothing beside it says, and
@@ -2066,13 +2124,9 @@ def measure_mutation_score(
     # A line whose every mutant was stillborn was never judged: a mutant that
     # breaks the import (``HOSTS = ["a"] + ["0.0.0.0/0"]``, ``+`` -> ``-``)
     # stops collection, exit 2, and left the ratio with only a note -- the
-    # other lines' kills merged a change no claim had looked at (3.0.12).
-    by_row: Dict[str, List[object]] = {}
-    for m in entries:
-        if m.get("result") != "no-op":  # type: ignore[union-attr]
-            by_row.setdefault(f"{m['file']}:{m['line']}", []).append(m.get("result"))  # type: ignore[index,union-attr]
-    unborn = sorted(row for row, results in by_row.items()
-                    if results and all(r == "stillborn" for r in results))
+    # other lines' kills merged a change no claim had looked at (3.0.12). A
+    # new name got a second mutant by now, its value ``None`` (3.1.0).
+    unborn = [f"{rel}:{row}" for rel, row in _unborn_rows(entries)]  # type: ignore[arg-type]
     if unborn:
         detail["stillborn_lines"] = unborn
         detail["blind_spots"] = [f"{row} -> every mutant stillborn" for row in unborn]
