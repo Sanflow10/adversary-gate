@@ -74,6 +74,9 @@ Before you paste:
   on an empty file. Stop at a git or coverage error and fix it; the gate's own
   exit 1 or 2 is its answer, not a failure. If you stop midway, run the last
   line (`git worktree remove`) before you start again.
+- **A virtualenv inside the project** is left out of the patch when it is the
+  top-level `.venv` or `venv` and git ignores it. Under another name, or not ignored, its
+  files read as code the patch added and the answer is `INCONCLUSIVE`.
 
 ```bash
 BASE=main                                         # or master: the commit before the agent's change

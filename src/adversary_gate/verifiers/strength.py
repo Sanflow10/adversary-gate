@@ -59,6 +59,7 @@ import re
 import secrets
 import shutil
 import string
+import subprocess
 import tempfile
 import time
 import tokenize
@@ -70,6 +71,7 @@ from statistics import NormalDist
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from adversary_gate.core.exitmap import PYTEST_OK, PYTEST_TESTS_FAILED
+from adversary_gate.core.path_policy import _VENV_PARTS
 from adversary_gate.sandbox.runner import DEFAULT_PROCESSES, run_test
 from adversary_gate.verifiers.testpaths import is_test_path as _is_test_path
 from adversary_gate.verifiers.testpaths import is_test_rel as _is_test_rel
@@ -438,13 +440,47 @@ def _python_files(root: Path) -> List[Path]:
     )
 
 
-def changed_source_files(baseline_dir: Path, patch_dir: Path) -> List[str]:
+def _environments(root: Path) -> Tuple[str, ...]:
+    """Folders of virtualenvs inside a checkout that git ignores, each ending in ``/``."""
+    # Two things must hold, as a ``pyvenv.cfg`` alone is one line to fake:
+    # git ignores the folder, so no commit of the patch carries it; and no
+    # ``import`` reaches it from the project -- below ``.venv`` (a dot) or a
+    # top-level ``venv`` (the standard library's module wins over a folder with
+    # no ``__init__.py``), or in ``python3.x/``.
+    found: List[str] = []
+    for current, dirs, files in os.walk(root):
+        here = Path(current)
+        if "pyvenv.cfg" in files:
+            rel = here.relative_to(root).as_posix()
+            hidden = rel == "venv" and "__init__.py" not in files or here != root and here.name.startswith(".")
+            parts = [here / name for name in sorted(_VENV_PARTS.intersection(dirs))]
+            found += [path.relative_to(root).as_posix() + "/" for part in parts
+                      for path in ([part] if hidden else sorted(part.glob("python*/site-packages")))
+                      if _git_ignores(root, path)]
+    return tuple(found)
+
+
+def _git_ignores(root: Path, path: Path) -> bool:
+    try:
+        return subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(root), "check-ignore", "-q",
+                               "--", str(path.relative_to(root))], stderr=subprocess.DEVNULL).returncode == 0
+    except OSError:
+        return False
+
+
+def changed_source_files(baseline_dir: Path, patch_dir: Path,
+                         changed_paths: Optional[Iterable[str]] = None) -> List[str]:
     """Relative paths of non-test ``.py`` files the patch actually changed.
 
     Added, modified and deleted files all count as changed: a deletion is a
     change to the code under test even though there is nothing left to mutate
     in the patch side.
     """
+    # A ``.venv`` in the project, as ``uv`` and the README's first run have it,
+    # read as hundreds of files the patch added, and no patch could MERGE
+    # (3.1.0). Only with a diff to say what the patch wrote.
+    named = set(changed_paths or ())
+    environments = _environments(Path(patch_dir)) if named else ()
 
     def snapshot(root: Path) -> Dict[str, bytes]:
         out: Dict[str, bytes] = {}
@@ -464,7 +500,8 @@ def changed_source_files(baseline_dir: Path, patch_dir: Path) -> List[str]:
     # deleting ``pkg/gone.py`` returned ``[]``, which left ``changed_files``
     # empty, kept ``suite_strength_unverified`` false and let the patch reach
     # MERGE with no strength measurement at all.
-    return sorted(rel for rel in set(base) | set(patch) if base.get(rel) != patch.get(rel))
+    return sorted(rel for rel in set(base) | set(patch) if base.get(rel) != patch.get(rel)
+                  and (rel in named or not rel.startswith(environments)))
 
 
 def deleted_source_files(baseline_dir: Path, patch_dir: Path) -> List[str]:
@@ -601,6 +638,9 @@ def changed_foreign_source_files(
         if Path(rel).suffix.lower() in _DATA_SUFFIXES and not _is_test_path(rel) \
                 and _mentions(named, rel):
             code.add(rel)
+    # A virtualenv's interpreter and compiled modules, as its ``.py`` files.
+    environments = _environments(Path(patch_dir)) if named_by_diff else ()
+    candidates = {rel for rel in candidates if rel in named_by_diff or not rel.startswith(environments)}
     return sorted(
         rel
         for rel in candidates
@@ -749,7 +789,7 @@ def classify_changes(
     evaluated the AG-012 guard that stops unjudged source reaching MERGE.
     """
     return {
-        "changed_files": changed_source_files(Path(baseline_dir), Path(patch_dir)),
+        "changed_files": changed_source_files(Path(baseline_dir), Path(patch_dir), changed_paths),
         "foreign_changed_files": changed_foreign_source_files(
             Path(baseline_dir), Path(patch_dir), changed_paths
         ),

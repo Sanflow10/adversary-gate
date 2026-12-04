@@ -201,7 +201,9 @@ def changed_outside_tests(baseline_dir: Path, patch_dir: Path) -> List[str]:
             dirs[:] = _walk_into(here, dirs)
             for name in files:
                 rel = (here / name).relative_to(root).as_posix()
-                if any(fnmatch.fnmatchcase(rel, pattern) for pattern in RUN_ELSEWHERE):
+                # ``.venv/.lock`` is the file uv holds while it writes there, not a
+                # list of dependencies.
+                if name != ".lock" and any(fnmatch.fnmatchcase(rel, pattern) for pattern in RUN_ELSEWHERE):
                     try:
                         found[rel] = (here / name).read_bytes()
                     except OSError:

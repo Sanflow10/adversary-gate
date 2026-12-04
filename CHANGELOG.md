@@ -140,6 +140,14 @@ that fails without the fix.
   changed file had; a changed value of an existing name stays INCONCLUSIVE
   when its mutants break the import, as since 3.0.12. Tests:
   `test_second_try.py`.
+- **A virtualenv inside the project is not part of the patch.** With `.venv` in
+  the checkout, as `uv sync` leaves it, the CLI (the README's first run
+  included) and the Action compared its packages with a baseline that has none,
+  and a correct patch was INCONCLUSIVE, "added file(s) too large to pair". The
+  parts of a virtualenv that git ignores and the diff does not name are now left
+  out. A `pyvenv.cfg` alone changes nothing: code git would commit, or that an
+  `import` could reach, is judged as before. The MCP server was not affected.
+  Tests: `test_virtualenv_in_tree.py`.
 
 ### Changed
 
