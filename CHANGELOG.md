@@ -148,6 +148,15 @@ that fails without the fix.
   out. A `pyvenv.cfg` alone changes nothing: code git would commit, or that an
   `import` could reach, is judged as before. The MCP server was not affected.
   Tests: `test_virtualenv_in_tree.py`.
+- **Text a module runs is judged whatever the module calls the runner.** A
+  changed document (`.txt`, `.md`, `.cfg` and the like) counts as code when a
+  changed module runs text (3.0.12). Only a direct call was seen, so a runner
+  imported or kept under another name left the document unjudged, and the patch
+  could reach `MERGE`. Now the module only has to name it. A name built at run
+  time is still not seen; `SECURITY.md` says so.
+- **A regex is not a module that runs text.** `re.compile("...")` was taken for
+  the built-in `compile`, so a fix in a module with a regex plus a line in the
+  CHANGELOG was `INCONCLUSIVE`. Tests for both: `test_text_runner_names.py`.
 
 ### Changed
 

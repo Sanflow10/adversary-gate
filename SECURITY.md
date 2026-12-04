@@ -85,6 +85,11 @@ them produces a `MERGE` it should not:
   read too: a module reached only through a name built at run time, or an
   import path the resolver does not match, is not caught. Declare a real test
   helper with `--test-support`; do not place product code under a test path.
+- **A document can hold code.** A changed document counts as code when a
+  changed module names something that runs text (`exec`, `subprocess.run`, a
+  loader). A module that builds that name at run time, or runs the text through
+  a library the gate does not know, is not caught. Look twice at a patch whose
+  code opens a document the same patch changed.
 - **The evidence log is not tamper-evident.** `evidence.jsonl` is plain JSON
   lines, rotated at 20 MiB with the oldest file dropped; whoever can write it
   can edit it, and nothing in it shows that. Each decision record carries
