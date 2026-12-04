@@ -133,11 +133,12 @@ that fails without the fix.
   INCONCLUSIVE, "never judged": the line's only mutant deletes it, the import
   breaks and no test runs. The same happened to
   `DATA = Path(__file__).parent / "data"`, where `*` for `/` breaks the
-  import. When every mutant of such a line is stillborn, its value is now also
-  replaced by `None`: a kill answers for the line without entering the ratio,
-  a survivor is INCONCLUSIVE. Only for a line that does nothing but name
-  something its file did not have; a changed value of an existing name stays
-  INCONCLUSIVE when its mutants break the import, as since 3.0.12. Tests:
+  import. When every mutant of such a line is stillborn, the line is now
+  deleted and, if that breaks the import as well, its value is replaced by
+  `None`: a kill answers for the line without entering the ratio, a survivor
+  is INCONCLUSIVE. Only for a line that does nothing but name something no
+  changed file had; a changed value of an existing name stays INCONCLUSIVE
+  when its mutants break the import, as since 3.0.12. Tests:
   `test_second_try.py`.
 
 ### Changed

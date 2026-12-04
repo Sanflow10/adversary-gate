@@ -1292,30 +1292,33 @@ def _statement_sites(source: str, edited: set, operator_rows: set,
     return sites, sorted(set(uncovered))
 
 
-def _new_value_site(source: str, before: str, row: int) -> Optional[Mutation]:
-    """``None`` for the value on ``row``, when all the row does is name something ``before`` never had."""
+def _new_name_sites(source: str, before: str, row: int) -> List[Mutation]:
+    """Deletion, then ``None`` for the value, when all ``row`` does is name something new to ``before``."""
     lines = source.split("\n")
     tree = ast.parse(source)
     here = [node for node in ast.walk(tree) if isinstance(node, ast.stmt) and node.lineno == row]
     # Alone on its line: ``TOP = 10; HOSTS = ["a"] + ["0.0.0.0/0"]`` would let
     # the new name answer for the other one, and so would ``if x: TOP = 10``.
     if len(here) != 1 or lines[row - 1][:here[0].col_offset].strip():
-        return None
+        return []
     node = here[0]
     if isinstance(node, ast.Assign):
         names = node.targets
     elif isinstance(node, ast.AnnAssign) and node.value is not None:
         names = [node.target]
     else:
-        return None
+        return []
     known = set(re.findall(r"\w+", before))
     if (not all(isinstance(name, ast.Name) and name.id not in known for name in names)
             or any(isinstance(part, ast.NamedExpr) for part in ast.walk(node))
             or ast.unparse(node.value) == "None"):
-        return None
-    value = node.value
-    return ((value.lineno, _char_col(lines, value.lineno, value.col_offset)),
-            (value.end_lineno, _char_col(lines, value.end_lineno, value.end_col_offset)), "None")
+        return []
+
+    def where(part: ast.AST) -> Tuple[Tuple[int, int], Tuple[int, int]]:
+        return ((part.lineno, _char_col(lines, part.lineno, part.col_offset)),
+                (part.end_lineno, _char_col(lines, part.end_lineno, part.end_col_offset)))
+
+    return [(*where(node), "pass"), (*where(node.value), "None")]
 
 
 def _unborn_rows(entries: Iterable[Mapping[str, Any]]) -> List[Tuple[str, int]]:
@@ -2008,19 +2011,27 @@ def measure_mutation_score(
             # every result is in. Deleting ``HIGH = 10`` breaks ``from limits
             # import HIGH`` and ``*`` for ``/`` breaks a path join on import: no
             # test ran, and no test could be written that answered the line.
-            # Only a name the file did not have: a value old code reads changes
+            # Deletion first: where the name has another value to fall back on
+            # (a base class, ``import *``) it runs, and the claims answer it.
+            # Only a name no changed file had: a value old code reads changes
             # what that code does, and a claim that breaks on ``None`` may not
             # look at the part that changed (``HOSTS = ["a"] + ["0.0.0.0/0"]``).
+            # ``from conf import ALLOWED as HOSTS`` hands the new one to old code.
+            renamed = [alias.name for rel in canary_files for node in ast.walk(ast.parse(originals[rel]))
+                       if isinstance(node, ast.ImportFrom) for alias in node.names if alias.asname]
+            before = "\n".join([*befores.values(), *renamed])
             for rel, row in _unborn_rows(detail["mutants"]):  # type: ignore[arg-type]
-                site = _new_value_site(originals[rel], befores[rel], row)
-                if site is None:
-                    continue
-                entry: Dict[str, object] = {"file": rel, "line": row, "replaces": "None",
-                                            "kind": "statement", "second_try": True}
-                detail["mutants"].append(entry)  # type: ignore[union-attr]
-                mutant = "\n".join(_apply(originals[rel].split("\n"), *site))
-                job = (entry, Path(rel), mutant, originals[rel])
-                yield job, (_attempt(work, job), False)
+                for site in _new_name_sites(originals[rel], before, row):
+                    if (rel, site) in plan:
+                        continue
+                    entry: Dict[str, object] = {"file": rel, "line": row, "replaces": site[2],
+                                                "kind": "statement", "second_try": True}
+                    detail["mutants"].append(entry)  # type: ignore[union-attr]
+                    mutant = "\n".join(_apply(originals[rel].split("\n"), *site))
+                    job = (entry, Path(rel), mutant, originals[rel])
+                    yield job, (_attempt(work, job), False)
+                    if entry["result"] != "stillborn":
+                        break
 
         counted = killed = 0
         survivors: List[str] = []
