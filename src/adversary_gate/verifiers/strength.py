@@ -671,22 +671,38 @@ _TEXT_RUNNERS = frozenset({"exec", "eval", "compile", "run_path", "run_module",
                            "import_module", "__import__"})
 
 
+def _only_a_regex(call: ast.Call) -> bool:
+    """``re.compile(pattern)`` or with flags: the built-in ``compile`` takes three arguments."""
+    func = call.func
+    return (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
+            and (func.value.id, func.attr) == ("re", "compile") and len(call.args + call.keywords) < 3
+            and not any(isinstance(arg, ast.Starred) for arg in call.args)
+            and all(keyword.arg for keyword in call.keywords))
+
+
 def _runs_text(source: bytes) -> bool:
-    """True when ``source`` calls one of :data:`_TEXT_RUNNERS`, by any spelling."""
+    """True when ``source`` names one of :data:`_TEXT_RUNNERS`, called there or not."""
+    # ``start = builtins.exec`` and ``from subprocess import run as go`` named one
+    # without calling it, and the text they ran reached MERGE (3.0.18). A name
+    # put together at run time (``"ex" + "ec"``) is the open case.
     try:
-        tree = ast.parse(source)
+        nodes = list(ast.walk(ast.parse(source)))
     except (SyntaxError, ValueError):
         return False
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            func = node.func
-            name = func.id if isinstance(func, ast.Name) else \
-                func.attr if isinstance(func, ast.Attribute) else None
-            if name in _TEXT_RUNNERS:
-                return True
-        elif isinstance(node, ast.Name) and node.id in _TEXT_RUNNERS:
-            return True  # passed around, aliased: ``run = exec``
-    return False
+    regexes = {node.func for node in nodes if isinstance(node, ast.Call) and _only_a_regex(node)}
+    names: set = set()
+    for node in nodes:
+        if isinstance(node, ast.Name):
+            names.add(node.id)
+        elif isinstance(node, ast.Attribute) and node not in regexes:
+            names.add(node.attr)
+        elif isinstance(node, ast.ImportFrom):
+            names.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.Subscript):  # ``vars(builtins)["exec"]``
+            names.add(getattr(node.slice, "value", None))
+        elif isinstance(node, ast.Call) and getattr(node.func, "id", None) == "getattr":
+            names.update(getattr(arg, "value", None) for arg in node.args)
+    return not _TEXT_RUNNERS.isdisjoint(names)
 
 
 def _resident_runners(root: Path) -> List[bytes]:
