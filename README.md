@@ -206,6 +206,9 @@ back INCONCLUSIVE instead of BLOCK (AG-033). The output records them under `exec
 variables and never their values. A run the memory limit killed (`MemoryError`,
 `Fatal process out of memory`, `Could not reserve enough space`…) is reported as
 the harness dying, not as a failing test: it says nothing about the patch.
+The gate looks for those phrases in the run's output, skipping indented lines
+and the source a traceback quotes, so a failing test that prints one of them
+on a line with no indent is read as the harness dying too.
 
 #### Not a pytest suite, or running a patch you have not seen?
 

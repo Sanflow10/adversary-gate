@@ -120,6 +120,14 @@ that fails without the fix.
   and a MERGE with any of them is INCONCLUSIVE naming them. Measured on six
   repositories: 0 to 7 of the commits that change Python source also change
   one of these. Tests: `test_changed_outside_tests.py`.
+- **Source a traceback quotes is not read as the error that ended the run.**
+  A failing test whose code says `except MemoryError:`, or has a comment that
+  quotes "No module named pytest", was read as the memory limit or a missing
+  pytest: the failure became a harness error and a killed mutant stillborn.
+  Lines pytest prints indented or behind `>` are no longer searched. A failing
+  test that prints one of those phrases on a line with no indent still reads
+  as a harness error, which can make the answer INCONCLUSIVE. Tests:
+  `test_quoted_source_is_not_an_error.py`.
 
 ### Changed
 
