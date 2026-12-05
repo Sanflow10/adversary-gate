@@ -400,6 +400,24 @@ def _same_entry(entry: Path, origin: str) -> bool:
         return False
 
 
+def _is_a_copy(entry: Path, original: Path) -> bool:
+    """True when ``entry`` has every module of ``original``, byte for byte, and no file of its own."""
+    # What ``pip install .`` leaves in ``build/lib``: the package, maybe without its data files.
+    def files(root: Path) -> dict:
+        paths = [root] if root.is_file() else root.rglob("*")
+        return {path.relative_to(root).as_posix(): path.read_bytes() for path in paths
+                if path.is_file() and "__pycache__" not in path.relative_to(root).parts}
+
+    try:
+        if any(path.is_symlink() for path in (entry, *entry.rglob("*"))):
+            return False  # pip leaves none, and the walk above does not follow one to a folder
+        ours, theirs = files(entry), files(original)
+    except OSError:
+        return False
+    return ours.items() <= theirs.items() and not any(
+        rel.endswith(_SHADOW_SUFFIXES) for rel in theirs.keys() - ours.keys())
+
+
 def _is_collected(name: str) -> bool:
     """A file pytest imports from where it lies: a test module or a conftest."""
     return name == "conftest.py" or (
@@ -553,11 +571,13 @@ def _shadowing_drift(baseline_dir: Path, patch_dir: Path, python: Optional[str] 
     # That one only in a directory known to come first: pytest's own, one the
     # harness names, one on the PYTHONPATH the runs get. Anywhere else a name
     # used twice is common (fixture trees) and the copy is not imported.
+    # Nor a copy of the patch's own module: ``pip install .`` in the checkout
+    # leaves one in ``build/lib``, and either import runs the same code.
     # Never ``__main__``: an import of it is the running program, not a file.
     before_all = _shadowing(Path(baseline_dir), dirs, frozenset(), every=True)
     kept: dict = {}
     for rel, entry in sorted(before_all.items()):
-        kept.setdefault(entry.name.split(".", 1)[0], rel)
+        kept.setdefault(entry.name.split(".", 1)[0], []).append(rel)
     added = {rel: entry for rel, entry in _shadowing(Path(patch_dir), dirs, frozenset(), every=True).items()
              if rel not in before_all and rel not in after}
     stems = {rel: entry.name.split(".", 1)[0] for rel, entry in added.items()}
@@ -570,7 +590,8 @@ def _shadowing_drift(baseline_dir: Path, patch_dir: Path, python: Optional[str] 
         except ValueError:
             pass  # outside the tree
     shadow = {rel for rel in added
-              if stems[rel] in kept and _relative_dir(PurePosixPath(rel).parent) in front}
+              if stems[rel] in kept and _relative_dir(PurePosixPath(rel).parent) in front
+              and not all(_is_a_copy(added[rel], Path(patch_dir, other)) for other in kept[stems[rel]])}
     asked = tuple(sorted(set(stems.values())))
     installed = installed_modules(python, pythonpath, asked) if asked else {}
     if installed is None:
@@ -582,7 +603,7 @@ def _shadowing_drift(baseline_dir: Path, patch_dir: Path, python: Optional[str] 
         stem = stems[rel]
         if rel in shadow:
             found.append(PathViolation(rel, "added by the patch on pytest's import path: would be "
-                                            f"imported in place of the baseline's {kept[stem]}"))
+                                            f"imported in place of the baseline's {kept[stem][0]}"))
         elif stem in installed and not _same_entry(added[rel], installed[stem]):
             found.append(PathViolation(rel, "added by the patch on pytest's import path: would be "
                                             "imported in place of the installed module of that name"))
