@@ -1672,9 +1672,9 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                       if not _only_appends_tests(Path(args.baseline), Path(args.patch), rel)]
         # A test module the product imports is judged as source and is in none
         # of the lists above: an edit to it goes to a person too, appends
-        # included, since the product reaches what is added (4.0.1).
-        bent_tests += [rel for rel in changed_product_imported_tests(Path(args.baseline), Path(args.patch))
-                       if rel not in bent_tests]
+        # included, since the product reaches what is added (4.0.1). Kept out
+        # of ``rewritten_tests``, which leaves out what the product imports.
+        bent_tests += changed_product_imported_tests(Path(args.baseline), Path(args.patch))
         if (all_verified and bent_tests and not strength_unverified
                 and not mutation_detail.get("changed_files")):
             strength_unverified = True
