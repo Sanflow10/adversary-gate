@@ -177,6 +177,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                        open_files=4096, writable=[out], readonly=readonly,
                        require_network_isolation=args.require_network_isolation)
     except (RuntimeError, ValueError) as exc:
+        # run_test raises these only before it starts the command, so there
+        # is nothing written to remove.
         print(f"adversary-gate: the coverage pass could not run under the policy: {exc}",
               file=sys.stderr)
         return 4

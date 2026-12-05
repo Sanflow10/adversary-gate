@@ -135,7 +135,10 @@ that fails without the fix.
   passes. Measured on the history of five repositories: no change to the
   answer on four; on a fixture-heavy one, 74 of 785 commits that add a module
   reuse a name in such a directory. A copy with the patch's own bytes passes
-  too: `pip install .` in the checkout leaves one in `build/lib`. Tests:
+  too: `pip install .` in the checkout leaves one in `build/lib`, sometimes
+  without the package's data files, which it may then lack. Tests that run
+  that copy leave the mutants of the real one alive, so the answer is not
+  `MERGE` on their word. Tests:
   `test_installed_shadow.py`, `test_pip_build_copy.py`.
 - **A Python installed by uv runs inside bwrap.** uv keeps each interpreter
   behind a directory link (`cpython-3.12-linux-…` → `cpython-3.12.12-linux-…`),
