@@ -7,6 +7,7 @@ the package in ``build/lib``, and a test of the project names a ``lib`` folder.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shutil
@@ -28,6 +29,7 @@ PROJECT = {
 CHANGE = {"gate_fixture/calc.py": "def add(a, b):\n    return (a + b)\n"}
 
 
+@unittest.skipUnless(importlib.util.find_spec("coverage"), "coverage.py is not installed")
 class TestTheFixture(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory(prefix="ag-fixture-")
