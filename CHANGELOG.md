@@ -91,11 +91,13 @@ that fails without the fix.
   a survivor is a blind spot and the answer is INCONCLUSIVE, like the other
   branch mutants. Other shapes of the same idea stay open and are listed in
   `docs/EXECUTION_BOUNDARY.md`. Tests: `test_hidden_branches.py`.
-- **The coverage pass leaves nothing in the repository.** A file the patch's
+- **The coverage pass leaves no new file in the repository.** A file the patch's
   tests created while coverage was measured stayed in the workspace, and the
   gate's runs read it as part of the patch although no diff names it. Every
-  file the pass creates is now removed before the gate starts, and the log
-  lists them. Tests: `test_coverage_pass_cleanup.py`.
+  file the pass creates is now removed before the gate starts, also when the
+  pass fails or is refused, and the log counts them. A file it changed is not
+  put back: the pass is refused and says which. Tests:
+  `test_coverage_pass_cleanup.py`, `test_coverage_pass_refused.py`.
 - **`scripts/prepare_evidence.sh` measures coverage through the same pass.**
   It ran the coverage command in the workspace with the caller's whole
   environment and left what the tests wrote in place. It now runs it through
