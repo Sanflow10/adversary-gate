@@ -30,7 +30,8 @@ from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple
 from adversary_gate import __version__
 from adversary_gate.core.exitmap import PYTEST_NO_TESTS, PYTEST_OK, PYTEST_TESTS_FAILED
 from adversary_gate.core.gate import (
-    Gate, GateConfig, added_test_files, rewritten_test_files, suite_oracle_tree, transplant_tree,
+    Gate, GateConfig, added_test_files, changed_product_imported_tests, rewritten_test_files,
+    suite_oracle_tree, transplant_tree,
 )
 from adversary_gate.core.metrics import compute_metrics, format_report
 from adversary_gate.core.path_policy import changed_outside_tests
@@ -1669,6 +1670,11 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
         # MERGE (3.0.18). A patch that only adds tests is unaffected.
         bent_tests = [rel for rel in rewritten_tests
                       if not _only_appends_tests(Path(args.baseline), Path(args.patch), rel)]
+        # A test module the product imports is judged as source and is in none
+        # of the lists above: an edit to it goes to a person too, appends
+        # included, since the product reaches what is added (4.0.1).
+        bent_tests += [rel for rel in changed_product_imported_tests(Path(args.baseline), Path(args.patch))
+                       if rel not in bent_tests]
         if (all_verified and bent_tests and not strength_unverified
                 and not mutation_detail.get("changed_files")):
             strength_unverified = True

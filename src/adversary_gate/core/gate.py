@@ -173,6 +173,17 @@ def rewritten_test_files(baseline_dir: Path, patch_dir: Path) -> List[str]:
     return _rewritten_test_files(baseline_dir, patch_dir)
 
 
+def changed_product_imported_tests(baseline_dir: Path, patch_dir: Path) -> List[str]:
+    """Baseline test modules the product imports that the patch changed or deleted."""
+    # Judged as source, these are in no oracle set (never put back from the
+    # baseline, never in rewritten_test_files), so an edit to one goes to a
+    # person like any other edit to a baseline test (4.0.1). A baseline test
+    # the patch makes product is already in rewritten_test_files.
+    base = Path(baseline_dir)
+    return sorted(rel for rel in production_imported_tests(base)
+                  if (base / rel).is_file() and _bytes_differ(base / rel, Path(patch_dir) / rel))
+
+
 def transplant_tree(baseline_dir: Path, patch_dir: Path, into: Path) -> Path:
     """Public: a copy of the patch's tree with every baseline test file put back."""
     return _transplant(baseline_dir, patch_dir, None, into)
