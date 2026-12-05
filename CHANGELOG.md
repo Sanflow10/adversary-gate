@@ -113,8 +113,9 @@ that fails without the fix.
   tests created while coverage was measured stayed in the workspace, and the
   gate's runs read it as part of the patch although no diff names it. Every
   file the pass creates is now removed before the gate starts, also when the
-  pass fails or is refused, and the log counts them. A file it changed is not
-  put back: the pass is refused and says which. Tests:
+  pass fails or is refused, and the log counts them, with the folders it made.
+  A file it cannot remove, or one it changed, is not left behind in silence:
+  the pass is refused and names it. Tests:
   `test_coverage_pass_cleanup.py`, `test_coverage_pass_refused.py`.
 - **`scripts/prepare_evidence.sh` measures coverage through the same pass.**
   It ran the coverage command in the workspace with the caller's whole
