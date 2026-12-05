@@ -181,7 +181,7 @@ def changed_product_imported_tests(baseline_dir: Path, patch_dir: Path) -> List[
     # the patch makes product is already in rewritten_test_files.
     base = Path(baseline_dir)
     return sorted(rel for rel in production_imported_tests(base)
-                  if (base / rel).is_file() and _bytes_differ(base / rel, Path(patch_dir) / rel))
+                  if _bytes_differ(base / rel, Path(patch_dir) / rel))
 
 
 def transplant_tree(baseline_dir: Path, patch_dir: Path, into: Path) -> Path:
