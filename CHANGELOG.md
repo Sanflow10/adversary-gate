@@ -58,6 +58,9 @@ with the reason in the answer. What to do about each:
 - *A document changed with a module that runs text or starts a process*
   (`mutation.foreign_changed_files` lists the documents): documents in a pull
   request of their own.
+- *The Action stops with exit 4 because the checkout differs from `HEAD`*: a
+  step before it wrote files git does not ignore. Add them to `.gitignore`, or
+  run the gate before that step.
 - *A change too small to measure*: see
   [Small changes](docs/HOW_IT_DECIDES.md#small-changes-why-a-correct-one-line-fix-is-inconclusive);
   in the Action, `small-change: review` sends it to a person instead of a red X.
@@ -122,6 +125,12 @@ that fails without the fix.
   environment and left what the tests wrote in place. It now runs it through
   the gate's coverage pass, as the Action does. Tests:
   `scripts/test_prepare_evidence.sh`.
+- **The Action judges the commit it describes.** In `base-sha` mode the diff
+  was the commit's and the gate judged the checkout, so a file a step before
+  the gate changed or added was judged although no commit holds it. The
+  evidence script now stops with exit 4, listing the files, when the checkout
+  differs from `HEAD`. Files git ignores and a test run's `__pycache__` and
+  `.pytest_cache` do not count. Tests: `scripts/test_prepare_evidence.sh`.
 - **AG-048 also covers the modules the tests import from outside the tree.**
   It checked the names of standard-library, runner and pytest-plugin modules
   only. A module the patch adds on pytest's import path is now also harness
@@ -151,8 +160,10 @@ that fails without the fix.
 - **Files that act outside the tests go to a person.** A patch that changed a
   dependency list or lockfile, a pre-commit hook, `CODEOWNERS`, a file under
   `.github/` beside the workflows, or editor and agent settings (`.vscode/`,
-  `.claude/` and the like) merged with nothing said about them: no test run
-  shows their effect. They are now listed in `mutation.changed_outside_tests`,
+  `.claude/` and the like), or what a build or another runner starts
+  (`setup.py`, `noxfile.py`, Makefiles, `justfile`, other CI services' files,
+  `MANIFEST.in`, Sphinx's `docs/conf.py`) merged with nothing said about them:
+  no test run shows their effect. They are now listed in `mutation.changed_outside_tests`,
   and a MERGE with any of them is INCONCLUSIVE naming them. Measured on six
   repositories: 0 to 7 of the commits that change Python source also change
   one of these. Tests: `test_changed_outside_tests.py`.
