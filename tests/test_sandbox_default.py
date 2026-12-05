@@ -92,13 +92,13 @@ class TestTheSandboxIsOnByDefault(unittest.TestCase):
         self.assertEqual(runner.resolve_sandbox("bwrap"), ("bwrap", ""))
         self.assertEqual(runner.resolve_sandbox(None), ("none", ""))
 
-    def test_the_cli_and_the_mcp_default_to_bwrap(self):
-        # bwrap since 4.0.0; auto from 3.0.18.
+    def test_the_cli_and_the_mcp_default_to_auto(self):
+        # auto in 3.x; bwrap from 4.0.0.
         from adversary_gate.cli import build_parser
         from adversary_gate.integrations.mcp_server import _boundary
         args = build_parser().parse_args(["--baseline", "b", "--patch", "p"])
-        self.assertEqual(args.sandbox, "bwrap")
-        self.assertEqual(_boundary([])["sandbox"], "bwrap")
+        self.assertEqual(args.sandbox, "auto")
+        self.assertEqual(_boundary([])["sandbox"], "auto")
         self.assertEqual(_boundary(["--sandbox", "none"])["sandbox"], "none")
 
 
