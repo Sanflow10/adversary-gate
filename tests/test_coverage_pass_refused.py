@@ -1,4 +1,4 @@
-"""A coverage pass that ends in an error leaves no new file in the repository either (3.1.0)."""
+"""A coverage pass that ends in an error leaves no new file in the repository either (4.0.0)."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""What a new test that fails on the patch asks for (3.1.0)."""
+"""What a new test that fails on the patch asks for (4.0.0)."""
 
 from __future__ import annotations
 

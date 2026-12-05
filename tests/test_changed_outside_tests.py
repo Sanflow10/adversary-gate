@@ -1,4 +1,4 @@
-"""Files whose effect no test run shows go to a person, and are named (3.1.0)."""
+"""Files whose effect no test run shows go to a person, and are named (4.0.0)."""
 
 from __future__ import annotations
 

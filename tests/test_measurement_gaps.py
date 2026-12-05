@@ -341,7 +341,7 @@ class TestARewrittenClaimTestIsMutatedAsItWasJudged(unittest.TestCase):
 
     def test_a_new_test_in_an_existing_file_still_measures(self):
         """A test added to a file the baseline had, with its import extended."""
-        # Since 3.1.0 the extended import sends it to a person; a file of its
+        # Since 4.0.0 the extended import sends it to a person; a file of its
         # own merges (test_rewritten_with_source.py).
         test = (self.BASE_TEST.replace("from calc import total", "from calc import total, fee, bonus, penalty, ratio, is_big")
                 + "\n\ndef test_rates():\n" + self.ASSERTS)

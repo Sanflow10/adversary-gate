@@ -21,6 +21,11 @@ Concretely, the report-worthy class includes:
 - a way to bypass `--require-network-isolation` or `--sandbox bwrap` such that
   the run proceeds while the property does not hold.
 
+## Supported versions
+
+Only the newest release gets fixes. 3.0.18, where the floating `v3` tag stays,
+has the wrong `MERGE`s that the CHANGELOG lists under 4.0.0.
+
 ## Scope
 
 **In scope:** `src/`, `action.yml`, `.github/workflows/`, `tests/`, packaging
@@ -44,7 +49,7 @@ These are open, deliberate, and are **not** reports unless you can show one of
 them produces a `MERGE` it should not:
 
 - **The test code runs with your privileges.** The sandbox (bubblewrap, required
-  by default since 3.1.0; `--sandbox none` turns it off) adds no
+  by default since 4.0.0; `--sandbox none` turns it off) adds no
   network, a private PID namespace, a private `/tmp`, a read-only system tree
   and a repository that is the only writable path (the coverage pass of the
   MCP tool and of the Action's `base-sha` mode also writes one fresh directory

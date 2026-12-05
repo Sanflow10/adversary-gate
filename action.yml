@@ -128,7 +128,7 @@ inputs:
     required: false
   sandbox:
     description: >-
-      'bwrap' (default since 3.1.0), 'auto' or 'none'. bwrap wraps every run
+      'bwrap' (default since 4.0.0), 'auto' or 'none'. bwrap wraps every run
       in bubblewrap: no network, private PID and /tmp, read-only system, only
       the repository writable, and refuses to start where bubblewrap cannot run
       the project's interpreter (GitHub's hosted Ubuntu runners can). 'auto'

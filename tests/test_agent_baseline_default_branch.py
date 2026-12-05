@@ -1,4 +1,4 @@
-"""The MCP baseline: pinned by default, and an agent's own only on the default branch (3.1.0)."""
+"""The MCP baseline: pinned by default, and an agent's own only on the default branch (4.0.0)."""
 
 from __future__ import annotations
 

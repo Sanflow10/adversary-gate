@@ -93,7 +93,7 @@ class TestTheSandboxIsOnByDefault(unittest.TestCase):
         self.assertEqual(runner.resolve_sandbox(None), ("none", ""))
 
     def test_the_cli_and_the_mcp_default_to_bwrap(self):
-        # bwrap since 3.1.0; auto from 3.0.18.
+        # bwrap since 4.0.0; auto from 3.0.18.
         from adversary_gate.cli import build_parser
         from adversary_gate.integrations.mcp_server import _boundary
         args = build_parser().parse_args(["--baseline", "b", "--patch", "p"])

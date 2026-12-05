@@ -51,7 +51,7 @@ def _git_repo(root: Path) -> Path:
     (repo / "test_calc.py").write_text(TESTS)
     # The base is "pushed": an agent-chosen baseline must be on a
     # remote-tracking branch (3.0.11).
-    # origin/HEAD names the default branch, as a clone sets it (3.1.0).
+    # origin/HEAD names the default branch, as a clone sets it (4.0.0).
     for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "base"],
                  ["update-ref", "refs/remotes/origin/main", "HEAD"],
                  ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]):

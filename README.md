@@ -235,7 +235,7 @@ adversary-gate ... --test-command "make check" --sandbox bwrap \
 `--test-command` needs no `--test-id` (there are no node IDs to name), and it
 feeds the collateral full-suite run too unless you pass `--full-suite-command`.
 The default, `--sandbox bwrap`, runs every test in [bubblewrap](https://github.com/containers/bubblewrap)
-and refuses to start where it cannot run the project's interpreter (3.1.0;
+and refuses to start where it cannot run the project's interpreter (4.0.0;
 GitHub's hosted Ubuntu runners can); `--sandbox auto` uses it where it can and
 says in the answer when it could not; `--sandbox none` turns it off for tests
 that need the network, and the answer records that. Inside it the tests get no
@@ -281,7 +281,7 @@ jobs:
       - run: pip install -r requirements.txt pytest coverage
 
       - name: Run AdversaryGate
-        uses: Sanflow10/adversary-gate@v3
+        uses: Sanflow10/adversary-gate@v4
         with:
           base-sha: ${{ github.event.pull_request.base.sha }}
           evidence-log: 'evidence.jsonl'
@@ -302,7 +302,7 @@ from failing and branch on the `exit-code` output instead (2.13.0 and later):
 ```yaml
       - name: Run AdversaryGate
         id: gate
-        uses: Sanflow10/adversary-gate@v3
+        uses: Sanflow10/adversary-gate@v4
         continue-on-error: true
         with:
           base-sha: ${{ github.event.pull_request.base.sha }}
@@ -334,9 +334,12 @@ the one your `setup-python` step put there — or on the interpreter you name wi
 `timeout`, `cpu-seconds`, `memory`, `pass-env` and `env` are the CLI flags
 above.
 
-> **Which ref?** `v3.1.0` is the newest release, and the Release workflow that
-> publishes it also moves the floating `v3` tag, which follows every 3.x
-> release. Versions before 3.0.4 are unsupported. `@main` follows `main` and picks up whatever lands
+> **Which ref?** `v4.0.0` is the newest release, and the Release workflow that
+> publishes it also moves the floating `v4` tag, which follows every 4.x
+> release. **`@v3` stays at 3.0.18 and gets no more fixes:** that version can
+> answer `MERGE` to patches 4.0.0 does not. Moving from `@v3` to `@v4` needs
+> bubblewrap on the runner, or `sandbox: none`; GitHub's hosted Ubuntu runners
+> have it. `@main` follows `main` and picks up whatever lands
 > next. For
 > anything that matters, pin the full commit SHA instead
 > (`uses: Sanflow10/adversary-gate@<full-sha>`), which cannot be moved under
@@ -375,7 +378,7 @@ from a non-coverage.py tool — pass the paths explicitly instead:
           coverage json -o coverage.json
 
       - name: Run AdversaryGate
-        uses: Sanflow10/adversary-gate@v3
+        uses: Sanflow10/adversary-gate@v4
         with:
           baseline: './baseline'
           patch: './patch'
@@ -400,12 +403,12 @@ pip install adversary-gate
 ```
 
 PyPI gets each release from a signed tag through Trusted Publishing, and every
-file carries a PyPI provenance attestation. Versions before 3.0.4 are
+file carries a PyPI provenance attestation. Versions before 4.0.0 are
 unsupported: each lacks fail-open fixes (a patch reaching `MERGE` it should
 not) that came after it. To pin the version:
 
 ```bash
-pip install adversary-gate==3.1.0
+pip install adversary-gate==4.0.0
 ```
 
 The same build is attached to the GitHub Release, at a plain public URL — no
@@ -413,7 +416,7 @@ PyPI, no GitHub login:
 
 ```bash
 # The tag carries the "v", the filename does not.
-pip install https://github.com/Sanflow10/adversary-gate/releases/download/v3.1.0/adversary_gate-3.1.0-py3-none-any.whl
+pip install https://github.com/Sanflow10/adversary-gate/releases/download/v4.0.0/adversary_gate-4.0.0-py3-none-any.whl
 ```
 
 Or follow `main` instead of a release:
@@ -427,7 +430,7 @@ PYTHONPATH=src python3 -m adversary_gate --help                   # from a clone
 |---|---|---|
 | `pip install adversary-gate` (PyPI) | the latest release, attested | network |
 | GitHub Release wheel | the same release | nothing but `pip` |
-| `uses: Sanflow10/adversary-gate@v3` | the latest 3.x release | GitHub Actions |
+| `uses: Sanflow10/adversary-gate@v4` | the latest 4.x release | GitHub Actions |
 | `pip install git+https://…adversary-gate.git` | `main` | network |
 | `PYTHONPATH=src python3 -m adversary_gate` | `main`, from a clone | nothing |
 
@@ -450,16 +453,16 @@ adversary-gate-mcp --print-hermes-skill    # SKILL.md for ~/.hermes/skills/adver
 adversary-gate-mcp --print-hermes-config   # the mcp_servers block for ~/.hermes/config.yaml
 ```
 
-Tools: `verify_repo(repo, claims?, pytest_args?, base_ref?)` and `gate_policy()`. `verify_repo` judges the repository's **working tree** — committed or not, untracked files included — against a baseline: it writes the baseline commit's tree into a scratch directory, every file as committed (not with `git archive`, which applies the repository's export attributes — AG-044), writes the diff, runs coverage.py with per-test contexts (data file in a scratch directory, nothing written into the repo), discovers the claims when none are named, and runs the gate. The answer carries `decision`, `mergeable`, `fix_proven`, every claim's `oracle`, and the full artefact — and, since 3.1.0, `judged_tree`, the git tree id of the files it judged: the commit that lands must have it (`git rev-parse <commit>^{tree}`), or something changed after the answer. A repository whose `.gitattributes` converts line endings or runs a filter gets another id for the same files.
+Tools: `verify_repo(repo, claims?, pytest_args?, base_ref?)` and `gate_policy()`. `verify_repo` judges the repository's **working tree** — committed or not, untracked files included — against a baseline: it writes the baseline commit's tree into a scratch directory, every file as committed (not with `git archive`, which applies the repository's export attributes — AG-044), writes the diff, runs coverage.py with per-test contexts (data file in a scratch directory, nothing written into the repo), discovers the claims when none are named, and runs the gate. The answer carries `decision`, `mergeable`, `fix_proven`, every claim's `oracle`, and the full artefact — and, since 4.0.0, `judged_tree`, the git tree id of the files it judged: the commit that lands must have it (`git rev-parse <commit>^{tree}`), or something changed after the answer. A repository whose `.gitattributes` converts line endings or runs a filter gets another id for the same files.
 
 **The agent says what to judge; the operator says how strictly, and against what.** The tool arguments name evidence only. Everything that decides the answer comes from the server's environment, set in the agent's MCP config by whoever runs it:
 
 | Variable | Why the agent may not set it |
 |---|---|
 | `ADVERSARY_GATE_POLICY` | gate flags (`--sandbox none` where bubblewrap cannot run, `--triage jev`, which sends the diff out of the machine, see below; floors). An agent that can pass `--coverage-floor 0` grades itself. Evidence flags here are refused, and so is a flag not spelled out in full (3.0.18). |
-| `ADVERSARY_GATE_BASE_REF` | the baseline **is** the oracle: an agent could commit a rewritten test and name that commit as the base. **Required since 3.1.0**: unset, `verify_repo` answers `inconclusive` and runs nothing. With the requirement turned off (below), the agent's `base_ref` (default `HEAD`) must be the tip of a remote's default branch (`refs/remotes/<remote>/HEAD`, which a clone sets) or the point where `HEAD` left it; a local commit, an older pushed one or another branch's tip is refused and nothing runs. That narrows which commits an agent can name; it does not make the choice the operator's: the answer says `"baseline_chosen_by": "agent"`, and an agent that can push, write `.git` or move `HEAD` itself gets past that check. **Pin a commit id or a remote-tracking ref (`origin/main`)**: a pin on a local branch, a tag or `HEAD` moves when the agent commits or tags, so it is refused with `inconclusive` unless `ADVERSARY_GATE_ALLOW_LOCAL_PIN=1` says the agent cannot write the repository (3.0.18). Pinning names the baseline; it is not a defence against an agent that can write the repository's `.git` (its refs, objects or configuration) — run such an agent where it cannot, as with any code that runs with your privileges. |
+| `ADVERSARY_GATE_BASE_REF` | the baseline **is** the oracle: an agent could commit a rewritten test and name that commit as the base. **Required since 4.0.0**: unset, `verify_repo` answers `inconclusive` and runs nothing. With the requirement turned off (below), the agent's `base_ref` (default `HEAD`) must be the tip of a remote's default branch (`refs/remotes/<remote>/HEAD`, which a clone sets) or the point where `HEAD` left it; a local commit, an older pushed one or another branch's tip is refused and nothing runs. That narrows which commits an agent can name; it does not make the choice the operator's: the answer says `"baseline_chosen_by": "agent"`, and an agent that can push, write `.git` or move `HEAD` itself gets past that check. **Pin a commit id or a remote-tracking ref (`origin/main`)**: a pin on a local branch, a tag or `HEAD` moves when the agent commits or tags, so it is refused with `inconclusive` unless `ADVERSARY_GATE_ALLOW_LOCAL_PIN=1` says the agent cannot write the repository (3.0.18). Pinning names the baseline; it is not a defence against an agent that can write the repository's `.git` (its refs, objects or configuration) — run such an agent where it cannot, as with any code that runs with your privileges. |
 | `ADVERSARY_GATE_PYTHON` | the interpreter's site-packages are harness too — a plugin installed there runs inside pytest. Use one the agent cannot write to. |
-| `ADVERSARY_GATE_REQUIRE_PINNED_BASE` | the pin above is mandatory by default (3.1.0; it was opt-in before): without `ADVERSARY_GATE_BASE_REF`, `verify_repo` answers `inconclusive` and runs nothing, rather than judge against a baseline the agent named. Only `0`, `false` or `no` turns that off, for a server that relies on `base_ref`; `gate_policy` reports it as `baseline_pin_required`. |
+| `ADVERSARY_GATE_REQUIRE_PINNED_BASE` | the pin above is mandatory by default (4.0.0; it was opt-in before): without `ADVERSARY_GATE_BASE_REF`, `verify_repo` answers `inconclusive` and runs nothing, rather than judge against a baseline the agent named. Only `0`, `false` or `no` turns that off, for a server that relies on `base_ref`; `gate_policy` reports it as `baseline_pin_required`. |
 
 `pytest_args` accepts test paths only; an option (`-p evil`) is refused. The shipped Hermes skill tells the agent to call the gate before saying "done", to fix code rather than tests on `block`, to never report `inconclusive` as success, and to promote a self-written skill only on `merge`.
 

@@ -38,7 +38,7 @@ _WALK_SKIP = frozenset({".git"})
 #: Rewritten by pytest itself and never read by the gate's runs: bytecode comes
 #: from the gate's own cache, and every copy of a tree skips ``.pytest_cache``.
 #: Not ``.mypy_cache`` or ``.ruff_cache``: the copies keep them, and a file a
-#: test wrote there reached the gate's runs and MERGE (3.1.0).
+#: test wrote there reached the gate's runs and MERGE (4.0.0).
 _SCRATCH_DIRS = frozenset({"__pycache__", ".pytest_cache"})
 #: A new file with one of these names can change what the gate's runs do.
 _JUDGED_SUFFIXES = (".py", ".pth", ".cfg", ".ini", ".toml")
@@ -83,7 +83,7 @@ def _folders(repo: Path) -> Set[str]:
 def _remove_written(repo: Path, before: Dict[str, str], after: Dict[str, str],
                     folders: Set[str]) -> List[str]:
     """Delete every file the pass created, and every folder not in ``folders``; return the files."""
-    # Until 3.1.0 any other new file stayed in place, and the gate's runs
+    # Until 4.0.0 any other new file stayed in place, and the gate's runs
     # read it as part of the patch although no diff names it. The gate
     # judges what the commit holds.
     written = sorted(rel for rel in after if rel not in before)
@@ -133,7 +133,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     out = args.out_dir.resolve()
     if out.is_relative_to(args.repo.resolve()):
         # Everything the pass finds new in the repository is removed, the
-        # report with it (3.1.0).
+        # report with it (4.0.0).
         print(f"adversary-gate: --out-dir must be outside --repo: {out}", file=sys.stderr)
         return 3
     out.mkdir(parents=True, exist_ok=False)
@@ -156,7 +156,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     git_dir = args.repo.resolve() / ".git"
     if git_dir.exists() and not git_dir.is_symlink():
         # The snapshot skips .git, and git runs what its config and hooks
-        # name after the pass, outside any sandbox (3.1.0). Only bwrap reads
+        # name after the pass, outside any sandbox (4.0.0). Only bwrap reads
         # the read-only list.
         readonly.append(git_dir)
 

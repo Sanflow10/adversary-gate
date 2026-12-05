@@ -99,7 +99,7 @@ _SYSTEM_RO = ("/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/etc")
 
 
 def _links_on_the_way(path: str) -> List[Tuple[str, str]]:
-    """``(target, link)`` for each symlink met resolving ``path`` one part at a time (3.1.0)."""
+    """``(target, link)`` for each symlink met resolving ``path`` one part at a time (4.0.0)."""
     found: List[Tuple[str, str]] = []
     rest = [part for part in os.path.abspath(path).split(os.sep) if part]
     here = os.sep
@@ -136,7 +136,7 @@ def resolve_sandbox(sandbox: Optional[str], python: Optional[str] = None) -> Tup
     # no sandbox elsewhere -- said in the answer, never silently (3.0.18; the
     # default was no sandbox). A missing binary, a kernel without user
     # namespaces or an interpreter the sandbox cannot see all fall back.
-    # ``bwrap`` (the default since 3.1.0) is tried the same way and refuses
+    # ``bwrap`` (the default since 4.0.0) is tried the same way and refuses
     # to start where it cannot run, rather than fail every run halfway.
     if sandbox not in ("auto", "bwrap"):
         return sandbox or "none", ""
@@ -282,7 +282,7 @@ def bwrap_prefix(repo_dir: Path, python: Optional[str] = None,
     # each Python behind a directory link (cpython-3.12-linux-... ->
     # cpython-3.12.12-...), and with only the prefix it points at bound the
     # interpreter's own path did not exist there, so ``auto`` ran every uv
-    # Python with no sandbox and ``bwrap`` could not start it (3.1.0). bwrap
+    # Python with no sandbox and ``bwrap`` could not start it (4.0.0). bwrap
     # takes a link that is there already, the same, as made; the directory
     # that holds a link is never bound (uv keeps credentials beside its
     # Pythons).
@@ -321,7 +321,7 @@ def _argv(
     chosen = list(targets) if targets else [build_target(test_path, test_id)]
     # --verbosity sets the level; -q only lowers it. pytest reads the project's
     # addopts first, and a -q there plus the gate's own -q went below the level
-    # that prints the count line :func:`_nothing_passed` reads (3.1.0).
+    # that prints the count line :func:`_nothing_passed` reads (4.0.0).
     return [python or sys.executable, "-m", "pytest", *chosen, "--verbosity=-1",
             "-p", "no:cacheprovider", *pytest_args]
 
@@ -590,7 +590,7 @@ def run_test(
 
 
 def _what_was_reported(stdout: str, stderr: str) -> str:
-    """The output without the source lines a traceback quotes (3.1.0)."""
+    """The output without the source lines a traceback quotes (4.0.0)."""
     # pytest prints the failing function's code, indented or behind ">". An
     # ``except MemoryError:`` or a comment naming an error there is code, not
     # what happened, and it turned a killed mutant into a stillborn one. What

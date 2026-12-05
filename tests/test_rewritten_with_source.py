@@ -1,4 +1,4 @@
-"""A patch that changes source and rewrites a baseline test (3.1.0)."""
+"""A patch that changes source and rewrites a baseline test (4.0.0)."""
 
 from __future__ import annotations
 

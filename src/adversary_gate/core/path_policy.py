@@ -179,7 +179,7 @@ def _walk_into(here: Path, dirs: List[str]) -> List[str]:
     return sorted(d for d in dirs if d not in _SKIP_DIRS and not (venv and d in _VENV_PARTS))
 
 
-#: Files whose effect no test run shows (3.1.0): what CI, a hook, an editor or
+#: Files whose effect no test run shows (4.0.0): what CI, a hook, an editor or
 #: an installer runs later, outside the gate, and who reviews. The workflows
 #: themselves are on the denylist above.
 RUN_ELSEWHERE = (
@@ -348,7 +348,7 @@ _FIND_QUERY = (
 @functools.lru_cache(maxsize=32)
 def installed_modules(python: Optional[str], pythonpath: Optional[str],
                       names: Tuple[str, ...]) -> Optional[Dict[str, str]]:
-    """Which of ``names`` ``python`` imports from outside the tree, and from where (3.1.0)."""
+    """Which of ``names`` ``python`` imports from outside the tree, and from where (4.0.0)."""
     # Asked from ``/`` as for the plugins, with the PYTHONPATH the runs get:
     # a module the tests import from there is one the patch can stand in for.
     # find_spec sees what a listing of the path does not: a namespace package,
@@ -451,7 +451,7 @@ _PYTEST_CONFIGS = ("pytest.ini", "tox.ini", "setup.cfg", "pyproject.toml")
 
 
 def _named_by_harness(root: Path) -> set:
-    """Path parts the baseline's tests, conftests and ``pythonpath`` setting name (3.1.0)."""
+    """Path parts the baseline's tests, conftests and ``pythonpath`` setting name (4.0.0)."""
     # A directory they name is one they may put on sys.path; a word in a
     # string is enough, how they join it is not read.
     words = set()
@@ -559,7 +559,7 @@ def _shadowing_drift(baseline_dir: Path, patch_dir: Path, python: Optional[str] 
                 same = False
             if not same:
                 found.append(PathViolation(name, f"changed by the patch on pytest's import path: {why}"))
-    # The modules installed for the interpreter that runs the tests (3.1.0):
+    # The modules installed for the interpreter that runs the tests (4.0.0):
     # one the patch adds under such a name is imported in place of the
     # dependency, by the tests and the code alike. Only an added one: a module
     # the baseline already had there is the project's own, and judged as code.

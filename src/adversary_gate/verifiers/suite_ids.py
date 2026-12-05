@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Sanflow (Sanflow10). Additional terms: see NOTICE (AGPL section 7).
 
-"""Which tests a suite run collected, by id (3.1.0).
+"""Which tests a suite run collected, by id (4.0.0).
 
 A suite that passes said nothing for a test it never collected: a test the
 baseline defines under ``if hasattr(calc, "scale"):``, or one a parametrize

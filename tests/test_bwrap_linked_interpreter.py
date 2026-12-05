@@ -1,4 +1,4 @@
-"""An interpreter reached through links runs inside bwrap (3.1.0)."""
+"""An interpreter reached through links runs inside bwrap (4.0.0)."""
 
 from __future__ import annotations
 

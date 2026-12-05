@@ -502,7 +502,7 @@ class TestSidesTogether(unittest.TestCase):
             real_run, dirs, listed = cli.run_test, [], []
 
             def spy(directory, *a, **k):
-                # Listing the ids each side collects (3.1.0) is not a suite run.
+                # Listing the ids each side collects (4.0.0) is not a suite run.
                 (listed if k.get("pytest_args") == cli.COLLECT_ARGS else dirs).append(Path(directory))
                 return real_run(directory, *a, **k)
 

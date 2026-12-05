@@ -1117,7 +1117,7 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["auto", "none", "bwrap"],
         help="wrap every test run in bubblewrap: no network, private PID and "
         "/tmp, read-only system, read-write only the repository. 'bwrap' (the "
-        "default since 3.1.0) refuses to start where bwrap cannot run the "
+        "default since 4.0.0) refuses to start where bwrap cannot run the "
         "interpreter; 'auto' uses it where it can and says in the answer when "
         "it could not; 'none' turns it off. Defence in depth, not a substitute "
         "for running the whole gate inside a container or VM. "
@@ -1412,7 +1412,7 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
 
         # Where the tests skipped, read from the run the count comes from.
         # A rewritten test runs in the baseline's version on both sides, so
-        # its lines match; the other files the patch changed do not (3.1.0).
+        # its lines match; the other files the patch changed do not (4.0.0).
         moved = frozenset(diff_paths or ()) - frozenset(rewritten_tests)
 
         def _sites(stdout: str) -> Optional[Dict[str, int]]:
@@ -1708,7 +1708,7 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
             # A test the suite no longer collects is neither run nor skipped:
             # defined under ``if hasattr(calc, "scale"):``, or drawn from a
             # parametrize list the patch's code shrank, it was gone and the
-            # suite still passed with nothing skipped (3.1.0).
+            # suite still passed with nothing skipped (4.0.0).
             ids_on_baseline = _collected(Path(args.baseline))
             if ids_on_baseline is not None:
                 gone = sorted(ids_on_baseline - ids_on_patch) if ids_on_patch is not None else None
@@ -1736,7 +1736,7 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                 # full suite, the default, never did.
                 base_full = _full_run(Path(args.baseline))
                 skipped_on_baseline = _skipped(base_full.stdout)
-                # Which tests, not only how many (3.1.0): a test that skipped
+                # Which tests, not only how many (4.0.0): a test that skipped
                 # on the baseline and runs on the patch's code made room for
                 # another that stopped running, and the counts were equal.
                 sites_on_patch, sites_on_baseline = _sites(skip_output), _sites(base_full.stdout)
@@ -1847,7 +1847,7 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                     **run_options, **full_limits,
                 )
                 # And which tests they define there, as for the full suite
-                # (3.1.0): a test the patch's code no longer defines is neither
+                # (4.0.0): a test the patch's code no longer defines is neither
                 # run nor skipped, and the file's other tests still pass.
                 ids_on_patch = _collected(tree, rewritten_runnable)
             ids_on_baseline = _collected(Path(args.baseline), rewritten_runnable)
@@ -1865,7 +1865,7 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                 )
                 on_baseline, skipped_on_baseline = ran.exit_code, _skipped(ran.stdout)
                 sites_on_baseline = _sites(ran.stdout)
-                # Where they skipped, as for the full suite (3.1.0).
+                # Where they skipped, as for the full suite (4.0.0).
                 if sites_on_patch is not None and sites_on_baseline is not None:
                     more = skipped_more(sites_on_patch, sites_on_baseline)
             execution["rewritten_tests_run"] = {
@@ -1947,7 +1947,7 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                 "say nothing about the code as shipped; review those tests"
             )
 
-        # Files no test run shows the effect of (3.1.0): the dependencies the
+        # Files no test run shows the effect of (4.0.0): the dependencies the
         # tests did not install, a hook, CI, editor settings, who reviews.
         # Named in the answer whatever it is; a MERGE goes to a person.
         elsewhere = changed_outside_tests(Path(args.baseline), Path(args.patch))
@@ -1965,7 +1965,7 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                 "later, where no test measured them; a person reviews them"
             )
 
-        # The same when the patch also changes source (3.1.0): the mutants
+        # The same when the patch also changes source (4.0.0): the mutants
         # break the source, never the tests the patch rewrote, so what those
         # copies check was still not measured. Last, so a reason above that
         # names more stays the answer's.

@@ -1,4 +1,4 @@
-"""The coverage pass's own boundary: where it may write, and what it says (3.1.0)."""
+"""The coverage pass's own boundary: where it may write, and what it says (4.0.0)."""
 
 from __future__ import annotations
 

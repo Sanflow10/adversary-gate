@@ -22,7 +22,7 @@ USER 10001
 ENV HOME=/home/gate
 
 # This image has no bubblewrap and the gate refuses to start without it unless
-# told to (3.1.0). The container is the sandbox: the tests run unsandboxed inside
+# told to (4.0.0). The container is the sandbox: the tests run unsandboxed inside
 # it, and git trusts any repository mounted into it. Mount a throwaway clone,
 # never your working tree (e.g. -v "$PWD/throwaway":/work), and pass repo=/work.
 ENV ADVERSARY_GATE_POLICY="--sandbox none"

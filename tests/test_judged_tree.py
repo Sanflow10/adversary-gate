@@ -1,4 +1,4 @@
-"""The git tree id of what was judged, to check the commit that lands against it (3.1.0)."""
+"""The git tree id of what was judged, to check the commit that lands against it (4.0.0)."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Which tests skip, not only how many (3.1.0).
+"""Which tests skip, not only how many (4.0.0).
 
 The suite's skips were compared by count. A patch that makes a baseline test
 that skipped run (it adds the ``FEE`` the test looks for) and another one

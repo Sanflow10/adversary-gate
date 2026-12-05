@@ -197,7 +197,7 @@ grep -q "return a + b" "$WORK/e2/baseline/calc.py" \
   || fail "baseline calc.py is not the committed one"
 note "baseline holds every committed file as committed (export-ignore, export-subst)"
 
-# ------------- 3.1.0: what the coverage run writes is not part of the patch
+# ------------- 4.0.0: what the coverage run writes is not part of the patch
 # The patch breaks price() and adds a test that compares it with a file the
 # test itself writes on its first run. Coverage runs before the gate, in the
 # workspace: if that file stayed there, the gate judged the test against the

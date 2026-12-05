@@ -92,7 +92,7 @@ class Evidence:
     #: The commit the baseline was read from, as an object id: what ``base_ref``
     #: resolved to when this run started.
     baseline_sha: str = ""
-    #: The git tree id of what was judged (3.1.0): equal to ``<commit>^{tree}``
+    #: The git tree id of what was judged (4.0.0): equal to ``<commit>^{tree}``
     #: of a commit that holds exactly these files, so the commit that lands can
     #: be checked against the verdict.
     patch_tree: str = ""
@@ -260,7 +260,7 @@ def _write_tree(repo: Path, commit: str, dest: Path, object_format: str) -> None
 
 
 def _judged_tree(repo: Path, rels: Sequence[str], workdir: Path) -> str:
-    """The git tree id of ``rels`` as they are in the working tree now (3.1.0)."""
+    """The git tree id of ``rels`` as they are in the working tree now (4.0.0)."""
     # Built by hand, not with ``git add``: that runs the clean filters the
     # repository's config names, even with ``--attr-source``. A fresh index and
     # an object directory of the run's own, so nothing is written to the

@@ -1,4 +1,4 @@
-"""A rewritten test file's tests that are no longer collected (3.1.0).
+"""A rewritten test file's tests that are no longer collected (4.0.0).
 
 With the full suite off, a patch that changes or deletes a baseline test file
 has the baseline's version of it run on the patch's code. A test defined under

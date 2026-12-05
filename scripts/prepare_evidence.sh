@@ -176,7 +176,7 @@ if [ "$SKIP_COVERAGE" -eq 0 ]; then
     COVERAGE_CMD='coverage run -m pytest || true; coverage json --ignore-errors -o "$COVERAGE_JSON"'
   fi
   # Through the gate's coverage pass, not a bare `bash -c` in the workspace
-  # with the caller's whole environment (until 3.1.0): a file a test wrote
+  # with the caller's whole environment (until 4.0.0): a file a test wrote
   # into the workspace stayed there for the gate to judge as the patch. The
   # pass starts from a directory of its own, so a package in the workspace
   # cannot stand in for it, and writes the report outside the workspace.

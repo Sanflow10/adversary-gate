@@ -23,7 +23,7 @@ A release takes two steps, in this order, and only the first is done by hand:
    package. Then it runs the full test suite and **refuses to publish if it
    fails**, builds the wheel and sdist, installs the wheel into a clean
    interpreter, attaches them to the release, and moves the floating tag of the
-   release's major line (`v3`) — only forward, so
+   release's major line (`v4`) — only forward, so
    re-releasing an old version does not drag it back.
 
 **Publish to PyPI → Run workflow** with a tag finishes a run that stopped

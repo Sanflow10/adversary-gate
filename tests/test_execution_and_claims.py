@@ -566,7 +566,7 @@ class TestSeveralClaims(unittest.TestCase):
                 self.assertIn("1 skipped", payload["reason"])
 
     def test_a_test_skipped_on_both_sides_is_not_held_against_the_patch(self):
-        # The rewritten file sends it to a person (3.1.0); the skips do not.
+        # The rewritten file sends it to a person (4.0.0); the skips do not.
         (self.root / "baseline" / "test_extra.py").write_text(
             "import pytest\n\nfrom calc import add\n\n\n"
             "@pytest.mark.skip(reason='slow')\ndef test_slow():\n    assert add(1, 1) == 2\n\n\n"

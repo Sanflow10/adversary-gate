@@ -1,4 +1,4 @@
-"""A new name whose deletion breaks the import is broken another way (3.1.0)."""
+"""A new name whose deletion breaks the import is broken another way (4.0.0)."""
 
 from __future__ import annotations
 

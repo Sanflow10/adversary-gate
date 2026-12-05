@@ -1,4 +1,4 @@
-"""bwrap by default: where it cannot run, nothing starts (3.1.0)."""
+"""bwrap by default: where it cannot run, nothing starts (4.0.0)."""
 
 from __future__ import annotations
 

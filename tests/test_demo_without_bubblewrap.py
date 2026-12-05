@@ -1,4 +1,4 @@
-"""The README's first command also runs where bubblewrap is missing (3.1.0)."""
+"""The README's first command also runs where bubblewrap is missing (4.0.0)."""
 
 from __future__ import annotations
 

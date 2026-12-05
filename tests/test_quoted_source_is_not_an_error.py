@@ -1,4 +1,4 @@
-"""Code a traceback quotes is not the error that ended the run (3.1.0)."""
+"""Code a traceback quotes is not the error that ended the run (4.0.0)."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""A baseline test the suite no longer collects is not a pass (3.1.0).
+"""A baseline test the suite no longer collects is not a pass (4.0.0).
 
 The full suite judged the patch by its exit code and its count of skips. A
 test the baseline defines under ``if hasattr(calc, "scale"):`` is not

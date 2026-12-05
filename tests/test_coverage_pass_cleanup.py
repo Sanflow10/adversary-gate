@@ -4,7 +4,7 @@ Its tests run in the tree the gate then judges. Every file they write there
 is removed before the gate starts, wherever it lands: a test that wrote
 ``golden/expected.json`` (or the same file under ``.ruff_cache/``) made the
 gate judge a test checking against what the patch's own code produced, and
-reached MERGE (3.1.0).
+reached MERGE (4.0.0).
 """
 
 from __future__ import annotations

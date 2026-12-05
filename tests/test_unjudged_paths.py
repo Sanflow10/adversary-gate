@@ -1,4 +1,4 @@
-"""Paths of the 3.1.0 changes that only a run on them shows."""
+"""Paths of the 4.0.0 changes that only a run on them shows."""
 
 from __future__ import annotations
 

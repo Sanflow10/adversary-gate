@@ -1,4 +1,4 @@
-"""``pip install .`` in the checkout leaves the package in ``build/lib`` (3.1.0)."""
+"""``pip install .`` in the checkout leaves the package in ``build/lib`` (4.0.0)."""
 
 from __future__ import annotations
 

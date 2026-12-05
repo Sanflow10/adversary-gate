@@ -11,7 +11,7 @@ Read this before trusting the gate with untrusted code. Back to the [README](../
 ### `--sandbox` — on by default, and what it honestly buys
 
 ```bash
-adversary-gate ...                  # 'bwrap' (the default since 3.1.0): refuse to start without it
+adversary-gate ...                  # 'bwrap' (the default since 4.0.0): refuse to start without it
 adversary-gate ... --sandbox auto   # use it where it can run, say so where it could not
 adversary-gate ... --sandbox none   # off: tests that need the network
 ```
@@ -22,8 +22,8 @@ refuses user namespaces -- stops the run before anything executes (exit 3),
 naming the reason. Under `auto` the runs go without it and the answer says so:
 `execution.sandbox` is `none`, `execution.sandbox_requested` is `auto`, and
 `execution.sandbox_note` says why. The default was no sandbox until 3.0.18 and
-`auto` until 3.1.0; a `uv`-managed Python under `~/.local/share` ran with none
-under `auto` until 3.1.0, which now makes the links uv keeps it behind inside
+`auto` until 4.0.0; a `uv`-managed Python under `~/.local/share` ran with none
+under `auto` until 4.0.0, which now makes the links uv keeps it behind inside
 the sandbox.
 
 Wraps every claim run and the collateral suite in [bubblewrap](https://github.com/containers/bubblewrap):
@@ -75,7 +75,7 @@ docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
   --diff /work/changes.diff --coverage-json /work/coverage.json --discover-claims
 ```
 
-`--sandbox none` is there because the image has no bubblewrap: the container is the sandbox here, and without the flag the gate refuses to start (3.1.0). `--network none` is the boundary `--require-network-isolation` asks you to vouch for; inside it the declaration is true. A container shares the host's kernel: for code known to be hostile, a VM is the stronger boundary.
+`--sandbox none` is there because the image has no bubblewrap: the container is the sandbox here, and without the flag the gate refuses to start (4.0.0). `--network none` is the boundary `--require-network-isolation` asks you to vouch for; inside it the declaration is true. A container shares the host's kernel: for code known to be hostile, a VM is the stronger boundary.
 
 ### What a test cannot see, by construction
 
@@ -90,7 +90,7 @@ Both are deliberate deception, not accidents, and both are reasons `MERGE` means
 
 Two more that the branch mutants narrow but do not close, measured on the case they were built for:
 
-- **A special case kept in data, not in syntax.** `return {0: 999}.get(x, x + 1)` has no conditional for a branch mutant to remove, and by default the gate changes no literal; up to 3.0.18 it merged with every flag at its default. `--mutate-constants` does change the `0` and the `999`, but those mutants only count toward the ratio with the others, so their survival is not enough on its own. Since 3.1.0 a `get`, `setdefault` or `pop` call on a changed line, whose value is used, is a branch site: it is replaced by its default (`get(k)` by `None`), and that mutant survives when no claim looks up a key that is there. Used as a condition, the call gets the same mutant, but a claim that finds a key kills it: `if d.get(k):` in place of `if k in d:` still merges when the two differ only for a key whose stored value is falsy (`0`, `""`). The gate goes by the method's name and does not know the object: `client.get(url)` gets the same mutant, and a claim that uses the answer kills it. Only those three names are covered. The same data in another shape is still out of reach: a tuple or list indexed by a condition (`(999, x + 1)[x != 0]`), a subscript inside `try`/`except KeyError`, `getattr(obj, name, default)`, `next(iterator, default)`. A patch that only adds an entry to a table (`{1: 2}` → `{1: 2, 0: 999}`) and leaves the lookup line alone gets one statement-level mutant, which any test that uses the table kills.
+- **A special case kept in data, not in syntax.** `return {0: 999}.get(x, x + 1)` has no conditional for a branch mutant to remove, and by default the gate changes no literal; up to 3.0.18 it merged with every flag at its default. `--mutate-constants` does change the `0` and the `999`, but those mutants only count toward the ratio with the others, so their survival is not enough on its own. Since 4.0.0 a `get`, `setdefault` or `pop` call on a changed line, whose value is used, is a branch site: it is replaced by its default (`get(k)` by `None`), and that mutant survives when no claim looks up a key that is there. Used as a condition, the call gets the same mutant, but a claim that finds a key kills it: `if d.get(k):` in place of `if k in d:` still merges when the two differ only for a key whose stored value is falsy (`0`, `""`). The gate goes by the method's name and does not know the object: `client.get(url)` gets the same mutant, and a claim that uses the answer kills it. Only those three names are covered. The same data in another shape is still out of reach: a tuple or list indexed by a condition (`(999, x + 1)[x != 0]`), a subscript inside `try`/`except KeyError`, `getattr(obj, name, default)`, `next(iterator, default)`. A patch that only adds an entry to a table (`{1: 2}` → `{1: 2, 0: 999}`) and leaves the lookup line alone gets one statement-level mutant, which any test that uses the table kills.
 - **A hidden branch whose body has its own line, with an operator on it.** Coverage sees that body — it counts against the ratio — and the default floor (`--coverage-floor 0.80`) tolerates up to one changed line in five that no claim executed. A body with no operator (`return 999`) leaves a statement-level mutant that survives, a blind spot, so the answer is not `MERGE`; one with an operator (`return x + 998`) is a single surviving operator mutant in the ratio, which enough honest kills elsewhere can outweigh (eleven against one, at the defaults). `--coverage-floor 1.0` refuses any changed line that never ran.
 
 One that no mutation setting closes, because it is outside what a mutant asks:

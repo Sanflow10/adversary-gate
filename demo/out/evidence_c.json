@@ -1,6 +1,6 @@
 {
-  "record_id": "adefdbe101e248c1b6f1cdd59cf708b2",
-  "ts": "2026-12-05T02:28:33.804603+00:00",
+  "record_id": "c0887a9245af457785b936a1986601ad",
+  "ts": "2026-12-05T02:57:12.237035+00:00",
   "kind": "decision",
   "decision": "merge",
   "rounds_used": 4,
@@ -88,7 +88,7 @@
     },
     "reference_run": {
       "exit_code": 0,
-      "seconds": 1.625,
+      "seconds": 1.729,
       "hang_counts_as_kill": true
     },
     "reference_after": {
@@ -146,7 +146,7 @@
   },
   "discovery": null,
   "coverage_floor": 0.8,
-  "gate_version": "3.1.0",
+  "gate_version": "4.0.0",
   "policy": {
     "test_support": [],
     "triage": "none",

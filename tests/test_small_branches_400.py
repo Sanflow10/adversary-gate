@@ -1,4 +1,4 @@
-"""Branches of 3.1.0's changes that the end-to-end tests do not reach."""
+"""Branches of 4.0.0's changes that the end-to-end tests do not reach."""
 
 from __future__ import annotations
 

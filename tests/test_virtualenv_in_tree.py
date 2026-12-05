@@ -1,4 +1,4 @@
-"""A virtualenv git ignores is not code the patch wrote (3.1.0)."""
+"""A virtualenv git ignores is not code the patch wrote (4.0.0)."""
 
 from __future__ import annotations
 

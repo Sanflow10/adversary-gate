@@ -1,4 +1,4 @@
-"""A changed document counts as code when a changed module can run it, by any name (3.1.0)."""
+"""A changed document counts as code when a changed module can run it, by any name (4.0.0)."""
 
 from __future__ import annotations
 

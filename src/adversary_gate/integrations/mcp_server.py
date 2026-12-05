@@ -16,7 +16,7 @@ environment the operator sets in the agent's MCP configuration:
 * ``ADVERSARY_GATE_POLICY``   extra CLI flags (``--sandbox bwrap --triage jev``);
 * ``ADVERSARY_GATE_BASE_REF`` the baseline (e.g. ``origin/main``). Whoever
   picks the baseline picks the oracle: an agent could commit a rewritten test
-  and name that commit. Required since 3.1.0 (below). With the requirement
+  and name that commit. Required since 4.0.0 (below). With the requirement
   turned off, the agent may pass ``base_ref`` (default ``HEAD``), which must be
   the tip of a remote's default branch (``refs/remotes/<remote>/HEAD``) or the
   point where ``HEAD`` left it -- a local commit or another branch is refused,
@@ -28,7 +28,7 @@ environment the operator sets in the agent's MCP configuration:
   ``HEAD`` moves when the agent commits or tags, so it is refused unless
   ``ADVERSARY_GATE_ALLOW_LOCAL_PIN=1`` (3.0.18);
 * ``ADVERSARY_GATE_REQUIRE_PINNED_BASE`` the pin is mandatory by default
-  (3.1.0): with no ``ADVERSARY_GATE_BASE_REF``, ``verify_repo`` answers
+  (4.0.0): with no ``ADVERSARY_GATE_BASE_REF``, ``verify_repo`` answers
   ``inconclusive`` without running anything, instead of letting the agent pick
   its own oracle. ``0`` turns that off, for a server that relies on
   ``base_ref``; an agent that can move ``HEAD`` then still picks;
@@ -306,7 +306,7 @@ def _agent_base(repo: Path, base: str) -> "tuple[str, str]":
                       "the operator pin one with ADVERSARY_GATE_BASE_REF")
     # Pushed is not enough: any older commit is pushed too, and so is the tip
     # of a branch left behind, from before a test existed or was tightened
-    # (3.0.18, 3.1.0). The base is a remote's default branch, or where HEAD
+    # (3.0.18, 4.0.0). The base is a remote's default branch, or where HEAD
     # left it: what the patch will be merged into.
     defaults = _git(repo, "for-each-ref", "--format=%(objectname)", "refs/remotes/*/HEAD").split()
     if not defaults:
@@ -402,7 +402,7 @@ def _pin_kind(pinned: Optional[str]) -> str:
 
 
 def _pin_required() -> bool:
-    """No run without ``ADVERSARY_GATE_BASE_REF`` unless the operator turned that off (3.1.0)."""
+    """No run without ``ADVERSARY_GATE_BASE_REF`` unless the operator turned that off (4.0.0)."""
     # Only an explicit 0, false or no turns it off: a typo keeps the pin.
     return os.environ.get("ADVERSARY_GATE_REQUIRE_PINNED_BASE", "").strip().lower() not in ("0", "false", "no")
 

@@ -478,7 +478,7 @@ def changed_source_files(baseline_dir: Path, patch_dir: Path,
     """
     # A ``.venv`` in the project, as ``uv`` and the README's first run have it,
     # read as hundreds of files the patch added, and no patch could MERGE
-    # (3.1.0). Only with a diff to say what the patch wrote.
+    # (4.0.0). Only with a diff to say what the patch wrote.
     named = set(changed_paths or ())
     environments = _environments(Path(patch_dir)) if named else ()
 
@@ -1391,7 +1391,7 @@ def _char_col(lines: List[str], row: int, byte_col: int) -> int:
     return len(lines[row - 1].encode("utf-8")[:byte_col].decode("utf-8", errors="ignore"))
 
 
-#: Dict methods whose default stands for the key not being there (3.1.0): the
+#: Dict methods whose default stands for the key not being there (4.0.0): the
 #: name and how many positional arguments a call of it with a default takes.
 #: ``pop(k)`` is left out, its other branch is an exception, not a value.
 _LOOKUPS = {"get": (1, 2), "setdefault": (1, 2), "pop": (2,)}
@@ -2192,7 +2192,7 @@ def measure_mutation_score(
     # breaks the import (``HOSTS = ["a"] + ["0.0.0.0/0"]``, ``+`` -> ``-``)
     # stops collection, exit 2, and left the ratio with only a note -- the
     # other lines' kills merged a change no claim had looked at (3.0.12). A
-    # new name got a second mutant by now, its value ``None`` (3.1.0).
+    # new name got a second mutant by now, its value ``None`` (4.0.0).
     unborn = [f"{rel}:{row}" for rel, row in _unborn_rows(entries)]  # type: ignore[arg-type]
     if unborn:
         detail["stillborn_lines"] = unborn

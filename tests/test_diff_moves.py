@@ -1,4 +1,4 @@
-"""A diff that writes a file move as a rename is refused (3.1.0).
+"""A diff that writes a file move as a rename is refused (4.0.0).
 
 git detects moves by default and writes one moved unchanged as ``rename from``
 and ``rename to``, with no ``---``/``+++`` pair: the path it moved to never

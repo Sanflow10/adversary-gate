@@ -1,4 +1,4 @@
-"""A module the patch adds under the name of one installed for the tests (3.1.0)."""
+"""A module the patch adds under the name of one installed for the tests (4.0.0)."""
 
 from __future__ import annotations
 

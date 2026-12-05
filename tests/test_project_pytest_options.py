@@ -1,4 +1,4 @@
-"""The project's own pytest options do not hide pytest's count line (3.1.0).
+"""The project's own pytest options do not hide pytest's count line (4.0.0).
 
 The runner reads pytest's closing count line (``3 passed in 0.01s``) to tell a
 run that passed from one where nothing ran. pytest puts the project's

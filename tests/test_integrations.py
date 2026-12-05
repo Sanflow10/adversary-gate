@@ -236,7 +236,7 @@ def _git_repo(root: Path) -> Path:
     (repo / "test_calc.py").write_text(TESTS)
     # The base is "pushed": an agent-chosen baseline must be on a
     # remote-tracking branch (3.0.11).
-    # origin/HEAD names the default branch, as a clone sets it (3.1.0).
+    # origin/HEAD names the default branch, as a clone sets it (4.0.0).
     for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "base"],
                  ["update-ref", "refs/remotes/origin/main", "HEAD"],
                  ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]):
@@ -690,7 +690,7 @@ class TestOverTheMcpProtocol(unittest.TestCase):
             params = StdioServerParameters(
                 command=sys.executable,
                 args=["-m", "adversary_gate.integrations.mcp_server"],
-                # As an operator configures it: the baseline pinned (3.1.0).
+                # As an operator configures it: the baseline pinned (4.0.0).
                 env={**os.environ, "PYTHONPATH": str(ROOT / "src"), "ADVERSARY_GATE_BASE_REF": "origin/main"},
             )
             async with stdio_client(params) as (read, write):

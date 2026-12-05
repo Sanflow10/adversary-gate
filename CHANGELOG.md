@@ -11,7 +11,7 @@ Duas regras que este arquivo obedece, e que valem mais que o formato:
    release, e este projeto já sofreu com README dizendo uma coisa e pacote
    dizendo outra (ver [`docs/AUDITORIA_CONFRONTO_v2.0.2.md`](docs/AUDITORIA_CONFRONTO_v2.0.2.md)).
 
-Versions before 3.0.4 are unsupported; their sections below are history.
+Versions before 4.0.0 are unsupported; their sections below are history.
 
 Versions before 3.0.4 are no longer distributed: their tags, GitHub Releases
 and PyPI files were removed, so the routes the sections below name for them
@@ -32,14 +32,17 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
 
 ---
 
-## [3.1.0] — 2026-12-04
+## [4.0.0] — 2026-12-04
 
 A security release: up to 3.0.18 the gate could answer `MERGE` to a patch it
 had not judged in full, in several of the cases below. Others are honest
 patches that got `INCONCLUSIVE` for no good reason.
 
+The floating `v3` tag stays at 3.0.18 and gets none of this: to have the fixes,
+a workflow on `@v3` moves to `@v4`.
+
 > **Before upgrading.** Two defaults changed, and either can stop a setup that
-> worked on 3.0.18: the gate needs bubblewrap unless you pass another
+> worked on 3.0.18, which is why this is 4.0.0 and not 3.1.0: the gate needs bubblewrap unless you pass another
 > `--sandbox`, and the MCP server needs `ADVERSARY_GATE_BASE_REF`. Both are
 > under "Changed". More patches go to a person too: a dependency list changed
 > with the code, an old test edited in the same patch as the source.
