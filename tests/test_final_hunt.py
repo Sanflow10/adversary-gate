@@ -304,7 +304,8 @@ class TestASkipInTheFullSuiteIsWeighedAgainstTheBaseline(unittest.TestCase):
         code, payload = self._gate(self.FIXED)
         self.assertEqual((code, payload["decision"]), (2, "inconclusive"), payload)
         self.assertEqual(payload["execution"]["full_suite_skipped"],
-                         {"patch": 1, "baseline": 0, "baseline_exit": 0})
+                         {"patch": 1, "baseline": 0, "baseline_exit": 0,
+                          "skipped_more_at": ["test_scale.py:6"]})
         self.assertIn("skip 1 on the patch's code and 0 on the baseline (exit 0 there)",
                       payload["reason"])
         self.assertEqual(payload["next_steps"][-1],
@@ -316,14 +317,15 @@ class TestASkipInTheFullSuiteIsWeighedAgainstTheBaseline(unittest.TestCase):
         code, payload = self._gate(self.FIXED + self.SCALE, base_tests={"test_slow.py": slow})
         self.assertEqual(code, 0, payload)
         self.assertEqual(payload["execution"]["full_suite_skipped"],
-                         {"patch": 1, "baseline": 1, "baseline_exit": 0})
+                         {"patch": 1, "baseline": 1, "baseline_exit": 0, "skipped_more_at": []})
 
     def test_the_skip_counts_when_the_baseline_suite_is_red(self):
         """The claim already sat in the baseline, failing: the usual fix."""
         code, payload = self._gate(self.FIXED, price_in_baseline=True)
         self.assertEqual((code, payload["decision"]), (2, "inconclusive"), payload)
         self.assertEqual(payload["execution"]["full_suite_skipped"],
-                         {"patch": 1, "baseline": 0, "baseline_exit": 1})
+                         {"patch": 1, "baseline": 0, "baseline_exit": 1,
+                          "skipped_more_at": ["test_scale.py:6"]})
         self.assertIn("(exit 1 there)", payload["reason"])
 
     def test_a_failing_suite_is_a_block_and_its_skips_are_not_weighed(self):
@@ -337,7 +339,8 @@ class TestASkipInTheFullSuiteIsWeighedAgainstTheBaseline(unittest.TestCase):
         code, payload = self._gate(self.FIXED, drop="test_scale.py")
         self.assertEqual((code, payload["decision"]), (2, "inconclusive"), payload)
         self.assertEqual(payload["execution"]["full_suite_skipped"],
-                         {"patch": 1, "baseline": 0, "baseline_exit": 0})
+                         {"patch": 1, "baseline": 0, "baseline_exit": 0,
+                          "skipped_more_at": ["test_scale.py:6"]})
 
     def test_the_suite_run_after_the_claims_weighs_the_skip_too(self):
         # --serial-sides: the suite runs in place, after the claims, not alongside.
@@ -349,13 +352,15 @@ class TestASkipInTheFullSuiteIsWeighedAgainstTheBaseline(unittest.TestCase):
             self.assertEqual((code, payload["decision"]), (2, "inconclusive"), payload)
             self.assertIs(payload["execution"]["full_suite_alongside"], False)
             self.assertEqual(payload["execution"]["full_suite_skipped"],
-                             {"patch": 1, "baseline": 0, "baseline_exit": 0})
+                             {"patch": 1, "baseline": 0, "baseline_exit": 0,
+                              "skipped_more_at": ["test_scale.py:6"]})
             self.assertIn("skip 1 on the patch's code and 0 on the baseline", payload["reason"])
         # The patch left the tests alone: no oracle tree, the patch's own run is counted.
         code, payload = self._gate(self.FIXED, price_in_baseline=True, extra=("--serial-sides",))
         self.assertEqual((code, payload["decision"]), (2, "inconclusive"), payload)
         self.assertEqual(payload["execution"]["full_suite_skipped"],
-                         {"patch": 1, "baseline": 0, "baseline_exit": 1})
+                         {"patch": 1, "baseline": 0, "baseline_exit": 1,
+                          "skipped_more_at": ["test_scale.py:6"]})
 
     def test_an_answer_that_was_not_a_merge_keeps_its_own_reason(self):
         code, payload = self._gate(self.FIXED, missing=(6,))

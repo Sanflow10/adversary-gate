@@ -25,7 +25,7 @@ import tempfile
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 from adversary_gate import __version__
 from adversary_gate.core.exitmap import PYTEST_NO_TESTS, PYTEST_OK, PYTEST_TESTS_FAILED
@@ -33,18 +33,18 @@ from adversary_gate.core.gate import (
     Gate, GateConfig, added_test_files, rewritten_test_files, suite_oracle_tree, transplant_tree,
 )
 from adversary_gate.core.metrics import compute_metrics, format_report
+from adversary_gate.core.path_policy import changed_outside_tests
 from adversary_gate.core.types import (
     AcceptanceCriterion,
     AggressionLevel,
     BugKind,
     CriticClaim,
     Decision,
+    FailureClass,
     GateVerdict,
     Outcome,
 )
-from adversary_gate.sandbox.runner import (SandboxResult, build_target, bwrap_available,
-                                           resolve_sandbox, run_test)
-from adversary_gate.sandbox.runner import _SUMMARY as _PYTEST_SUMMARY
+from adversary_gate.sandbox.runner import (SandboxResult, build_target, resolve_sandbox, run_test, summary_lines)
 from adversary_gate.verifiers.coverage import (
     UnparseableDiff,
     covered_diff_ratio,
@@ -53,6 +53,9 @@ from adversary_gate.verifiers.coverage import (
     validate_diff,
 )
 from adversary_gate.verifiers.discovery import discover_claims
+from adversary_gate.verifiers.suite_ids import (
+    COLLECT_ARGS, SKIP_REPORT_ARGS, collected_ids, skip_sites, skipped_more,
+)
 from adversary_gate.verifiers.strength import (
     DEFAULT_CONFIDENCE,
     DEFAULT_MAX_MUTANTS,
@@ -491,6 +494,11 @@ def _next_steps(decision, verdicts, full_codes, args, *, coverage_ratio, mutatio
             if v.oracle == "baseline" and "behaviour change is intended" in v.reason:
                 steps.append({"action": "human_review_test_edit", "file": v.claim.test_path,
                               "why": "the patch changed what a baseline test checks; only a human can accept that"})
+            elif v.classification is FailureClass.NEW_BUG:
+                # The test is the patch's own: what fails may be the code or the test.
+                steps.append({"action": "see_reason", "test": f"{v.claim.test_path}::{v.claim.test_id}",
+                              "why": f"{v.reason}: the test is new, so the error is in the code or "
+                                     "in the test itself; read its failure"})
             else:
                 steps.append({"action": "fix_code", "test": f"{v.claim.test_path}::{v.claim.test_id}",
                               "why": v.reason})
@@ -536,8 +544,9 @@ def _next_steps(decision, verdicts, full_codes, args, *, coverage_ratio, mutatio
         return steps
     for path in (mutation or {}).get("rewritten_tests_unmeasured", []) or []:
         steps.append({"action": "human_review_test_edit", "file": path,
-                      "why": "the patch changed only tests the baseline shipped; a person "
-                             "checks that they still test what they did"})
+                      "why": ("the patch changed tests the baseline shipped" if mutation.get("changed_files")
+                              else "the patch changed only tests the baseline shipped")
+                             + "; a person checks that they still test what they did"})
     if not verdicts:
         steps.append({"action": "add_test",
                       "why": "no test executed a changed line; add a new test that does "
@@ -1104,13 +1113,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--sandbox",
-        default="auto",
+        default="bwrap",
         choices=["auto", "none", "bwrap"],
         help="wrap every test run in bubblewrap: no network, private PID and "
-        "/tmp, read-only system, read-write only the repository. 'auto' (the "
-        "default since 3.0.18) uses it wherever bwrap can run the interpreter "
-        "and says in the answer when it could not; 'bwrap' refuses to start "
-        "without it; 'none' turns it off. Defence in depth, not a substitute "
+        "/tmp, read-only system, read-write only the repository. 'bwrap' (the "
+        "default since 4.0.0) refuses to start where bwrap cannot run the "
+        "interpreter; 'auto' uses it where it can and says in the answer when "
+        "it could not; 'none' turns it off. Defence in depth, not a substitute "
         "for running the whole gate inside a container or VM. "
         "When you use it, --require-network-isolation becomes truthful: the "
         "network really is gone, so ADVERSARY_NETWORK_ISOLATED=1 is no longer "
@@ -1196,7 +1205,7 @@ def _skipped(stdout: str) -> int:
     """
     return sum(
         int(count)
-        for line in stdout.splitlines() if _PYTEST_SUMMARY.match(line.strip())
+        for line in summary_lines(stdout)
         for count in re.findall(r"(\d+) (?:skipped|xfailed)\b", line)
     )
 
@@ -1284,15 +1293,6 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                 "is not '1'; run inside an outer sandbox that has isolated the network"
             )
 
-        if args.sandbox == "bwrap" and not bwrap_available():
-            # Checked before anything executes: asking for isolation and
-            # quietly not getting it is the failure mode this flag exists to
-            # prevent.
-            raise ValueError(
-                "--sandbox bwrap was requested but 'bwrap' is not on PATH; "
-                "install bubblewrap (apt install bubblewrap) or drop the flag"
-            )
-
         triage_record: Optional[Dict[str, Any]] = None
         if args.triage == "jev":
             triage_record = _run_triage(args)
@@ -1377,6 +1377,7 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
         oracle_full_code: Optional[int] = None
         suite_unsettled: Optional[str] = None
         suite_skips: Optional[str] = None
+        suite_gone: Optional[str] = None
 
         # The suite runs under its own limits (AG-033): the per-test ones killed
         # it on both sides (time) or made pytest die with MemoryError (address
@@ -1403,10 +1404,19 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                 directory,
                 args.full_suite_path,
                 "",
+                pytest_args=SKIP_REPORT_ARGS,
                 require_network_isolation=args.require_network_isolation,
                 **run_options,
                 **full_limits,
             )
+
+        # Where the tests skipped, read from the run the count comes from.
+        # A rewritten test runs in the baseline's version on both sides, so
+        # its lines match; the other files the patch changed do not (4.0.0).
+        moved = frozenset(diff_paths or ()) - frozenset(rewritten_tests)
+
+        def _sites(stdout: str) -> Optional[Dict[str, int]]:
+            return skip_sites(stdout, _skipped(stdout), moved)
 
         # The full suite does not depend on anything the claims or the mutants
         # find, so it runs alongside them (unless --serial-sides): on its own
@@ -1419,23 +1429,38 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
         # suite reports it (next_steps suggests --serial-sides).
         suite_future: Optional[Future] = None
 
-        # The third value is how many tests the baseline's suite skipped on
-        # the patch's code: the oracle run when the patch touched the tests,
+        def _collected(directory: Path, targets: Optional[List[str]] = None) -> Optional[FrozenSet[str]]:
+            """The ids pytest collects on the suite's path in ``directory``, or ``None``.
+
+            Asked of pytest under ``--full-suite-command`` too: a tree pytest
+            cannot collect gives ``None`` on the baseline, and nothing is compared.
+            """
+            # ``targets``, the rewritten tests, take the place of the suite's path.
+            listed = run_test(
+                directory, args.full_suite_path, "", targets=targets, pytest_args=COLLECT_ARGS,
+                require_network_isolation=args.require_network_isolation,
+                **run_options, **full_limits,
+            )
+            return collected_ids(listed.stdout)
+
+        # The third value is the output of the baseline's suite on the patch's
+        # code, which the skips are read from, and the fourth the ids it
+        # collected there: the oracle run when the patch touched the tests,
         # the patch's own run when it did not. Either way the same tests the
-        # baseline runs, so the two counts compare.
+        # baseline runs, so the two compare.
         def _patch_suite(
             patch_dir: Path, oracle_tree: Optional[Path]
-        ) -> Tuple[SandboxResult, Optional[int], int]:
+        ) -> Tuple[SandboxResult, Optional[int], str, Optional[FrozenSet[str]]]:
             if oracle_tree is None:
                 alone = _full_run(patch_dir)
-                return alone, None, _skipped(alone.stdout)
+                return alone, None, alone.stdout, _collected(patch_dir)
             patch_run, oracle_run = gate.pair(
                 lambda: _full_run(patch_dir), lambda: _full_run(oracle_tree)
             )
-            skipped = _skipped(oracle_run.stdout)
+            ids = _collected(oracle_tree)
             if patch_run.exit_code == PYTEST_OK and oracle_run.exit_code != PYTEST_OK:
-                return oracle_run, oracle_run.exit_code, skipped
-            return patch_run, oracle_run.exit_code, skipped
+                return oracle_run, oracle_run.exit_code, oracle_run.stdout, ids
+            return patch_run, oracle_run.exit_code, oracle_run.stdout, ids
 
         if full_suite_ran and not args.serial_sides:
             suite_scratch = tempfile.TemporaryDirectory(prefix="adversary-suite-")
@@ -1668,7 +1693,7 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
             # pass is the *baseline's*, run against the patch's code. The
             # patch's own copy alone would let a bent test vouch for itself
             # outside the claims, where no claim was looking.
-            def _patch_suite_alone() -> Tuple[SandboxResult, Optional[int], int]:
+            def _patch_suite_alone() -> Tuple[SandboxResult, Optional[int], str, Optional[FrozenSet[str]]]:
                 if suite_oracle_files:
                     with tempfile.TemporaryDirectory(prefix="adversary-oracle-") as scratch:
                         tree = suite_oracle_tree(Path(args.baseline), Path(args.patch), Path(scratch))
@@ -1676,9 +1701,33 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                 return _patch_suite(Path(args.patch), None)
 
             if suite_future is not None:
-                patch_full, oracle_full_code, skipped_on_patch = suite_future.result()
+                patch_full, oracle_full_code, skip_output, ids_on_patch = suite_future.result()
             else:
-                patch_full, oracle_full_code, skipped_on_patch = _patch_suite_alone()
+                patch_full, oracle_full_code, skip_output, ids_on_patch = _patch_suite_alone()
+            skipped_on_patch = _skipped(skip_output)
+            # A test the suite no longer collects is neither run nor skipped:
+            # defined under ``if hasattr(calc, "scale"):``, or drawn from a
+            # parametrize list the patch's code shrank, it was gone and the
+            # suite still passed with nothing skipped (4.0.0).
+            ids_on_baseline = _collected(Path(args.baseline))
+            if ids_on_baseline is not None:
+                gone = sorted(ids_on_baseline - ids_on_patch) if ids_on_patch is not None else None
+                execution["full_suite_collected"] = {
+                    "baseline": len(ids_on_baseline),
+                    "patch": None if ids_on_patch is None else len(ids_on_patch),
+                    "not_collected_on_patch": (gone or [])[:20],
+                }
+                if gone is None:
+                    suite_gone = (
+                        "the baseline's tests could be listed on the baseline but not on the "
+                        "patch's code, so nothing shows which of them the suite ran there"
+                    )
+                elif gone:
+                    suite_gone = (
+                        f"{len(gone)} of the baseline's tests are not collected on the patch's "
+                        f"code ({', '.join(gone[:5])}): a test that is not collected checks "
+                        "nothing, so nothing shows the patch kept what it checked"
+                    )
             if patch_full.exit_code == PYTEST_OK and skipped_on_patch:
                 # A suite that passes says nothing for a test it skipped: a
                 # test that looks for what the patch removed (``skipif``,
@@ -1687,14 +1736,34 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                 # full suite, the default, never did.
                 base_full = _full_run(Path(args.baseline))
                 skipped_on_baseline = _skipped(base_full.stdout)
+                # Which tests, not only how many (4.0.0): a test that skipped
+                # on the baseline and runs on the patch's code made room for
+                # another that stopped running, and the counts were equal.
+                sites_on_patch, sites_on_baseline = _sites(skip_output), _sites(base_full.stdout)
+                more = (
+                    skipped_more(sites_on_patch, sites_on_baseline)
+                    if sites_on_patch is not None and sites_on_baseline is not None else None
+                )
                 execution["full_suite_skipped"] = {
                     "patch": skipped_on_patch, "baseline": skipped_on_baseline,
                     "baseline_exit": base_full.exit_code,
+                    "skipped_more_at": None if more is None else more[:20],
                 }
                 # Whatever the baseline's exit: a suite that fails there (the
                 # test the patch fixes) still counts its skips, and one that
                 # could not run shows no skip the patch could have inherited.
-                if skipped_on_patch > skipped_on_baseline:
+                # Places that add up to both counts: more skipped on the patch
+                # means more at some place, so only the count is left below.
+                if more:
+                    suite_skips = (
+                        f"the full suite passes on the patch, but the baseline's tests skip "
+                        f"{skipped_on_patch} on the patch's code and {skipped_on_baseline} on the "
+                        f"baseline (exit {base_full.exit_code} there), and more on the patch's "
+                        f"code at {len(more)} place(s) ({', '.join(more[:5])}): a test outside "
+                        "the claims stopped running, so nothing shows the patch kept what it "
+                        "checked"
+                    )
+                elif skipped_on_patch > skipped_on_baseline:
                     suite_skips = (
                         f"the full suite passes on the patch, but the baseline's tests skip "
                         f"{skipped_on_patch} on the patch's code and {skipped_on_baseline} on the "
@@ -1711,7 +1780,7 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                 # failing is a regression; passing now is a suite that failed
                 # once, slow or flaky, which is not a pass either.
                 if suite_future is not None and base_full.exit_code == PYTEST_OK:
-                    again, again_oracle, _ = _patch_suite_alone()
+                    again, again_oracle, _, _ = _patch_suite_alone()
                     execution["full_suite_rerun_alone"] = again.exit_code
                     if again.exit_code == PYTEST_OK:
                         full_codes = None
@@ -1773,30 +1842,52 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                 # Without the test files the patch added: see suite_oracle_tree.
                 tree = suite_oracle_tree(Path(args.baseline), Path(args.patch), Path(scratch))
                 ran = run_test(
-                    tree, "", targets=rewritten_runnable,
+                    tree, "", targets=rewritten_runnable, pytest_args=SKIP_REPORT_ARGS,
                     require_network_isolation=args.require_network_isolation,
                     **run_options, **full_limits,
                 )
+                # And which tests they define there, as for the full suite
+                # (4.0.0): a test the patch's code no longer defines is neither
+                # run nor skipped, and the file's other tests still pass.
+                ids_on_patch = _collected(tree, rewritten_runnable)
+            ids_on_baseline = _collected(Path(args.baseline), rewritten_runnable)
             on_patch, skipped_on_patch = ran.exit_code, _skipped(ran.stdout)
-            on_baseline = skipped_on_baseline = None
+            sites_on_patch = _sites(ran.stdout)
+            on_baseline = skipped_on_baseline = more = None
             # A skip passes nothing (3.0.14): exit 5, or a run that skipped
             # some, is weighed against the baseline. A test that skips itself
             # once the patch drops what it looks for is a test the patch removed.
             if on_patch != PYTEST_OK or skipped_on_patch:
                 ran = run_test(
-                    Path(args.baseline), "", targets=deselected,
+                    Path(args.baseline), "", targets=deselected, pytest_args=SKIP_REPORT_ARGS,
                     require_network_isolation=args.require_network_isolation,
                     **run_options, **full_limits,
                 )
                 on_baseline, skipped_on_baseline = ran.exit_code, _skipped(ran.stdout)
+                sites_on_baseline = _sites(ran.stdout)
+                # Where they skipped, as for the full suite (4.0.0).
+                if sites_on_patch is not None and sites_on_baseline is not None:
+                    more = skipped_more(sites_on_patch, sites_on_baseline)
             execution["rewritten_tests_run"] = {
                 "files": rewritten_runnable, "patch": on_patch, "baseline": on_baseline,
                 "skipped_on_patch": skipped_on_patch, "skipped_on_baseline": skipped_on_baseline,
+                "skipped_more_at": None if more is None else more[:20],
             }
+            # Unread on the baseline: nothing to compare, the run decides alone.
+            gone: Optional[List[str]] = []
+            if ids_on_baseline is not None:
+                gone = sorted(ids_on_baseline - ids_on_patch) if ids_on_patch is not None else None
+                execution["rewritten_tests_run"].update({
+                    "collected_on_baseline": len(ids_on_baseline),
+                    "collected_on_patch": None if ids_on_patch is None else len(ids_on_patch),
+                    "not_collected_on_patch": (gone or [])[:20],
+                })
             settled = (
                 on_baseline is None
                 or (on_patch == on_baseline == PYTEST_NO_TESTS)
-                or (on_patch == PYTEST_OK and skipped_on_patch <= skipped_on_baseline)
+                or (on_patch == PYTEST_OK and (
+                    not more if more is not None else skipped_on_patch <= skipped_on_baseline
+                ))
             )
             files = ", ".join(rewritten_runnable)
             if on_baseline == PYTEST_OK and on_patch == PYTEST_TESTS_FAILED:
@@ -1814,8 +1905,22 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                     f"the patch deleted or changed {files} and the full suite is off; the "
                     f"baseline's version of those tests did not pass on the patch's code "
                     f"(exit {on_patch}, {skipped_on_patch} skipped; baseline exit "
-                    f"{on_baseline}, {skipped_on_baseline} skipped), so nothing shows the "
-                    "patch kept what they checked; run the full suite"
+                    f"{on_baseline}, {skipped_on_baseline} skipped"
+                    + (f"; more skip at {', '.join(more[:5])}" if more else "")
+                    + "), so nothing shows the patch kept what they checked; run the full suite"
+                )
+                unjudged_flags = ["--full-suite-path"]
+            elif gone != []:
+                decision = Decision.INCONCLUSIVE
+                unjudged_reason = (
+                    f"the patch deleted or changed {files} and the full suite is off; "
+                    + ("the baseline's tests in them could be listed on the baseline but not on "
+                       "the patch's code, so nothing shows which of them ran there"
+                       if gone is None else
+                       f"{len(gone)} of the baseline's tests in them are not collected on the "
+                       f"patch's code ({', '.join(gone[:5])}): a test that is not collected "
+                       "checks nothing, so nothing shows the patch kept what they checked")
+                    + "; run the full suite"
                 )
                 unjudged_flags = ["--full-suite-path"]
 
@@ -1824,6 +1929,12 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
             unjudged_action = "see_reason"
             unjudged_flags = []
             unjudged_reason = suite_skips
+
+        if decision is Decision.MERGE and suite_gone:
+            decision = Decision.INCONCLUSIVE
+            unjudged_action = "see_reason"
+            unjudged_flags = []
+            unjudged_reason = suite_gone
 
         if decision is Decision.MERGE and claims_rewrote:
             decision = Decision.INCONCLUSIVE
@@ -1834,6 +1945,42 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                 + (f" (+{len(claims_rewrote) - 5} more)" if len(claims_rewrote) > 5 else "")
                 + ": a test that rewrites the tree it is judged in makes its own passing "
                 "say nothing about the code as shipped; review those tests"
+            )
+
+        # Files no test run shows the effect of (4.0.0): the dependencies the
+        # tests did not install, a hook, CI, editor settings, who reviews.
+        # Named in the answer whatever it is; a MERGE goes to a person.
+        elsewhere = changed_outside_tests(Path(args.baseline), Path(args.patch))
+        if elsewhere:
+            mutation_detail["changed_outside_tests"] = elsewhere
+        if decision is Decision.MERGE and elsewhere:
+            decision = Decision.INCONCLUSIVE
+            unjudged_action = "see_reason"
+            unjudged_flags = []
+            unjudged_reason = (
+                f"every claim held, but the patch changes files that act outside the tests "
+                f"({', '.join(elsewhere[:3])}"
+                + (f" (+{len(elsewhere) - 3} more)" if len(elsewhere) > 3 else "")
+                + "): dependencies, hooks, CI, editor settings and review rules run or apply "
+                "later, where no test measured them; a person reviews them"
+            )
+
+        # The same when the patch also changes source (4.0.0): the mutants
+        # break the source, never the tests the patch rewrote, so what those
+        # copies check was still not measured. Last, so a reason above that
+        # names more stays the answer's.
+        if decision is Decision.MERGE and bent_tests:
+            decision = Decision.INCONCLUSIVE
+            mutation_detail["rewritten_tests_unmeasured"] = bent_tests
+            unjudged_action = "see_reason"
+            unjudged_flags = []
+            unjudged_reason = (
+                f"every claim held, but the patch rewrote or deleted tests the baseline shipped "
+                f"({', '.join(bent_tests[:3])}"
+                + (f" (+{len(bent_tests) - 3} more)" if len(bent_tests) > 3 else "")
+                + "): the baseline's copies held on the patch's code, but what the patch's "
+                "copies check was not measured; a person reviews the test change (a new test in a "
+                "file of its own needs no such review)"
             )
 
         policy = _policy(args)

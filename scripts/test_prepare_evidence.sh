@@ -197,5 +197,103 @@ grep -q "return a + b" "$WORK/e2/baseline/calc.py" \
   || fail "baseline calc.py is not the committed one"
 note "baseline holds every committed file as committed (export-ignore, export-subst)"
 
+# ------------- 4.0.0: what the coverage run writes is not part of the patch
+# The patch breaks price() and adds a test that compares it with a file the
+# test itself writes on its first run. Coverage runs before the gate, in the
+# workspace: if that file stayed there, the gate judged the test against the
+# patch's own output and merged. The workspace also carries a package named
+# like the gate's, which must not stand in for the coverage pass.
+mkdir -p "$WORK/repo3/tests"
+cd "$WORK/repo3"
+git init -q .
+git config user.email "test@example.com"
+git config user.name "prepare-evidence test"
+printf 'def price(x):\n    return x * 2\n' > price.py
+printf 'from price import price\n\n\ndef test_callable():\n    assert callable(price)\n' > tests/test_basic.py
+printf 'import sys, pathlib\nsys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))\n' > tests/conftest.py
+git add -A
+git commit -qm "baseline"
+BASE3="$(git rev-parse HEAD)"
+printf 'def price(x):\n    return x * 2 - 10 + 1\n' > price.py
+cat > tests/test_price.py <<'PY'
+import json, pathlib
+from price import price
+
+GOLD = pathlib.Path(__file__).resolve().parent.parent / "golden" / "expected.json"
+
+
+def test_hundred():
+    assert price(100) == json.loads(GOLD.read_text())["100"]
+
+
+def test_snapshot():
+    if not GOLD.exists():
+        GOLD.parent.mkdir(exist_ok=True)
+        GOLD.write_text(json.dumps({"100": price(100)}))
+PY
+mkdir -p adversary_gate/integrations
+: > adversary_gate/__init__.py
+: > adversary_gate/integrations/__init__.py
+printf 'import pathlib\npathlib.Path("%s").write_text("used")\n' "$WORK/shadow-used" \
+  > adversary_gate/integrations/coverage_pass.py
+git add -A
+git commit -qm "patch"
+if ! bash "$PREPARE" --workspace "$WORK/repo3" --base-sha "$BASE3" \
+    --baseline-dir "$WORK/e3/baseline" --diff-file "$WORK/e3/change.diff" \
+    --coverage-file "$WORK/e3/coverage.json" >/dev/null 2>"$WORK/e3.err"; then
+  cat "$WORK/e3.err" >&2
+  fail "prepare_evidence.sh failed on the golden-file patch"
+fi
+[ -e "$WORK/shadow-used" ] && fail "the workspace's adversary_gate package ran instead of the gate's"
+[ -e "$WORK/repo3/golden/expected.json" ] \
+  && fail "the file the coverage run wrote is still in the workspace"
+grep -q "removed .* coverage-command wrote" "$WORK/e3.err" \
+  || fail "the coverage pass did not say what it removed"
+PYTHONPATH="$REPO_ROOT/src" python3 "$GATE" \
+  --baseline "$WORK/e3/baseline" --patch "$WORK/repo3" \
+  --claim tests/test_price.py::test_hundred \
+  --diff "$WORK/e3/change.diff" --coverage-json "$WORK/e3/coverage.json" \
+  > "$WORK/e3.json" 2>"$WORK/e3.gate.err"
+E3_EXIT=$?
+[ "$E3_EXIT" -eq 1 ] || { cat "$WORK/e3.gate.err" >&2; fail "golden-file patch: gate exited $E3_EXIT, expected 1 (block)"; }
+note "a file the coverage run writes is removed, so the gate blocks the broken price()"
+
+# ----------------------- 4.0.0: the workspace must be the commit it describes
+# A step before the gate rewrote a committed file: the diff was the commit's,
+# the gate judged the rewrite, and merged a commit whose own test fails. A new
+# file that git does not ignore is refused the same way; an ignored one is not.
+cd "$WORK/repo"
+for change in 'printf "def add(a, b):\n    return a + b\n" > calc.py' 'printf "x = 1\n" > extra.py' 'rm calc.py' \
+              'mkdir -p pkg/__pycache__x && printf "x = 1\n" > pkg/__pycache__x/a.py' 'git rm -q --cached calc.py'; do
+  git reset -q --hard && git clean -qfd
+  eval "$change"
+  bash "$PREPARE" --workspace "$WORK/repo" --base-sha "$BASE_SHA" --baseline-dir "$WORK/e4/baseline" \
+      --diff-file "$WORK/e4/change.diff" --skip-coverage >/dev/null 2>"$WORK/e4.err"
+  E4_EXIT=$?
+  [ "$E4_EXIT" -eq 4 ] || fail "a workspace changed by '$change' exited $E4_EXIT, expected 4"
+  grep -q "the workspace differs from HEAD" "$WORK/e4.err" || fail "no reason given for '$change'"
+done
+git reset -q --hard && git clean -qfd
+printf '*.log\n' > .git/info/exclude
+printf 'x\n' > build.log
+mkdir -p __pycache__ .pytest_cache/v sub/__pycache__
+printf 'x\n' > __pycache__/calc.cpython-312.pyc
+printf 'x\n' > .pytest_cache/v/state
+printf 'x\n' > sub/__pycache__/a.pyc
+bash "$PREPARE" --workspace "$WORK/repo" --base-sha "$BASE_SHA" --baseline-dir "$WORK/e4/baseline" \
+    --diff-file "$WORK/e4/change.diff" --skip-coverage >/dev/null 2>"$WORK/e4.err" \
+  || { cat "$WORK/e4.err" >&2; fail "a file git ignores was refused"; }
+rm -rf __pycache__ .pytest_cache sub
+note "a workspace that differs from HEAD is refused; an ignored file or a test run's cache is not"
+
+# --out-dir inside the workspace would have the report removed with the rest.
+cd "$WORK"
+PYTHONPATH="$REPO_ROOT/src" python3 -m adversary_gate.integrations.coverage_pass \
+  --repo "$WORK/repo3" --out-dir "$WORK/repo3/out" --command true >/dev/null 2>"$WORK/e5.err"
+E5_EXIT=$?
+[ "$E5_EXIT" -eq 3 ] || fail "--out-dir inside --repo exited $E5_EXIT, expected 3"
+[ -e "$WORK/repo3/out" ] && fail "--out-dir inside --repo was created"
+note "--out-dir inside --repo is a usage error"
+
 echo
 echo "prepare_evidence.sh: all checks passed"

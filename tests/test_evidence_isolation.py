@@ -150,7 +150,7 @@ class TestTheCoveragePassIsIsolated(unittest.TestCase):
             repo = _git_repo(root)
             (repo / "test_probe.py").write_text(probe)
             with self.assertRaisesRegex(EvidenceError, "already exists"):
-                prepare(repo, "HEAD", root / "work", python=sys.executable)
+                prepare(repo, "HEAD", root / "work", python=sys.executable, sandbox="none")
 
     def test_a_tree_that_changed_after_the_diff_is_refused(self):
         """The judged tree is copied after the coverage pass: a file that changed

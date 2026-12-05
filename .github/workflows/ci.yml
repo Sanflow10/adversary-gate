@@ -293,6 +293,7 @@ jobs:
           DECISION='${{ steps.gate.outputs.decision }}'
           OUTCOME='${{ steps.gate.outputs.outcome }}'
           echo "::notice::probe decision=$DECISION outcome=$OUTCOME evidence=$(tail -c 300 evidence-base-sha.jsonl 2>&1 || echo '<absent>')"
+          python3 .github/why.py evidence-base-sha.jsonl || true
           echo "decision=$DECISION"
           echo "outcome=$OUTCOME"
           fail() { echo "::error::$1"; exit 1; }
@@ -406,6 +407,7 @@ jobs:
           PROJECT_PYTHON: ${{ steps.project-python.outputs.python-path }}
         run: |
           echo "::notice::probe decision=$DECISION claims=$CLAIMS_TOTAL python=$GATE_PYTHON evidence=$(tail -c 400 evidence-discover.jsonl 2>&1 || echo '<absent>')"
+          python3 .github/why.py evidence-discover.jsonl || true
           fail() { echo "::error::$1"; exit 1; }
           [ "$DECISION" = "merge" ] || fail "decision is '$DECISION', expected 'merge'"
           [ "$CLAIMS_TOTAL" = "2" ] || fail "claims-total is '$CLAIMS_TOTAL', expected 2 (test_add and TestMore::test_add_negative)"

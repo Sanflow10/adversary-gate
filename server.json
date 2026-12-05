@@ -8,13 +8,13 @@
     "source": "github"
   },
   "websiteUrl": "https://sanflow10.github.io/adversary-gate/",
-  "version": "3.0.18",
+  "version": "4.0.0",
   "packages": [
     {
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "adversary-gate-mcp",
-      "version": "3.0.18",
+      "version": "4.0.0",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"
@@ -22,11 +22,11 @@
       "environmentVariables": [
         {
           "name": "ADVERSARY_GATE_BASE_REF",
-          "description": "Baseline git ref (e.g. origin/main). Unset, the agent may pick it, and whoever picks the baseline picks the oracle"
+          "description": "Baseline: a commit id or a remote-tracking ref (e.g. origin/main). Required since 4.0.0: unset, nothing runs, because whoever picks the baseline picks the oracle"
         },
         {
           "name": "ADVERSARY_GATE_REQUIRE_PINNED_BASE",
-          "description": "Set to 1 to refuse any run without ADVERSARY_GATE_BASE_REF, so the agent can never choose the baseline (the oracle)"
+          "description": "On by default: no run without ADVERSARY_GATE_BASE_REF. Set to 0 to let the agent pick the baseline (a remote's default branch or where HEAD left it)"
         },
         {
           "name": "ADVERSARY_GATE_PYTHON",

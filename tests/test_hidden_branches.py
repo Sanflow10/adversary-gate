@@ -15,6 +15,12 @@ covered through the statement's first line, E), and ``if x == 0: return 999``
 with the body on the header's line. Each now gets a mutant that removes the
 branch the tests may never take, first in its line's queue: it survives
 exactly when no test takes that branch.
+
+4.0.0: a special case kept in a dict, ``return {0: 999}.get(x, x + 1)``, has
+no conditional to remove, and by default the gate changes no literal; it still
+merged on 3.0.18 with every flag at its default. A ``get``, ``setdefault`` or
+``pop`` with a default is now replaced by that default (``get(k)`` by
+``None``), which survives when no claim looks up a key that is there.
 """
 
 from __future__ import annotations
@@ -84,14 +90,48 @@ class TestABranchMutantRemovesTheArmTheTestsMayNotTake(unittest.TestCase):
         source = "def value(x):\n    if x == 0:\n        return 999\n    return x + 1\n"
         self.assertEqual(_branch_mutants(source), [])
 
+    def test_a_lookup_with_a_default_is_replaced_by_the_default(self):
+        mutants = _branch_mutants("def value(x):\n    return {0: 999}.get(x, x + 1)\n")
+        self.assertEqual(mutants, ["def value(x):\n    return (x + 1)\n"])
+
+    def test_a_lookup_without_a_default_is_replaced_by_none(self):
+        mutants = _branch_mutants("def value(x):\n    return {0: 999}.get(x) or x + 1\n")
+        # The lookup is inside the ``or``, so it comes first.
+        self.assertEqual(mutants, ["def value(x):\n    return (None) or x + 1\n",
+                                   "def value(x):\n    return ({0: 999}.get(x))\n"])
+
+    def test_a_lookup_over_two_lines_is_one_construct(self):
+        source = "def value(x):\n    return {0: 999}.get(\n        x, x + 1)\n"
+        self.assertEqual(_branch_mutants(source, {3}), ["def value(x):\n    return (x + 1)\n"])
+
+    def test_pop_and_setdefault_are_lookups_too(self):
+        for call, default in (("d.pop(x, 0)", "(0)"), ("d.setdefault(x, [])", "([])"),
+                              ("d.setdefault(x)", "(None)")):
+            with self.subTest(call):
+                self.assertEqual(_branch_mutants(f"v = {call}\n"), [f"v = {default}\n"])
+
+    def test_a_call_that_is_not_a_lookup_with_a_default_is_left_alone(self):
+        """``pop(k)`` raises on a missing key; ``dict.get`` takes no keyword."""
+        for call in ("d.pop(x)", "d.get()", "d.get(x, 0, 1)", "d.get(x, default=0)", "d.get(*key)",
+                     "d.get(x, *rest)", "get(x, 0)", "d.items(x, 0)"):
+            with self.subTest(call):
+                self.assertEqual(_branch_mutants(f"v = {call}\n"), [])
+
+    def test_a_lookup_whose_value_is_thrown_away_is_left_alone(self):
+        self.assertEqual(_branch_mutants('kwargs.pop("timeout", None)\n'), [])
+        self.assertEqual(_branch_mutants('t = kwargs.pop("timeout", None)\n'), ["t = (None)\n"])
+
     def test_only_lines_the_patch_wrote(self):
         source = "a = 1 if b else 2\nc = 3 if d else 4\n"
         self.assertEqual(_branch_mutants(source, {2}), ["a = 1 if b else 2\nc = (4)\n", "a = 1 if b else 2\nc = (3)\n"])
+        source = "a = d.get(1, 2)\nc = d.get(3, 4)\n"
+        self.assertEqual(_branch_mutants(source, {2}), ["a = d.get(1, 2)\nc = (4)\n"])
 
     def test_columns_count_characters_not_bytes(self):
         """ast reports UTF-8 byte offsets; the splice works on characters."""
         source = 'msg = "ação"; out = "sim" if ok else "não"\n'
         self.assertIn('msg = "ação"; out = ("não")\n', _branch_mutants(source))
+        self.assertEqual(_branch_mutants('msg = "ação"; v = d.get(k, "não")\n'), ['msg = "ação"; v = ("não")\n'])
 
     def test_every_branch_mutant_parses(self):
         source = (
@@ -100,8 +140,13 @@ class TestABranchMutantRemovesTheArmTheTestsMayNotTake(unittest.TestCase):
             "    g = lambda v: v if v else 0\n"
             "    x = [y if y > 0 else -y for y in a if y or b]\n"
             "    if a and b: return {k: (v or 0) for k, v in kw.items()}\n"
-            "    return f'{a if b else 0}' + str(b and a or 1)\n"
+            "    kw.setdefault(a, []).append(b)\n"
+            "    y = kw.get(a, (1 +\n"
+            "                   2)) or kw.pop(b, a if b else 0)\n"
+            "    return f'{a if b else 0}{kw.get(a)}' + str(b and a or 1)\n"
         )
+        # The lookup inside the f-string is spliced where it is, on every Python.
+        self.assertTrue(any("{(None)}'" in m for m in _branch_mutants(source)), _branch_mutants(source))
         for mutant in _branch_mutants(source):
             with self.subTest(mutant=mutant):
                 ast.parse(mutant)
@@ -122,6 +167,10 @@ HIDDEN = {
     "and-or": "def value(x):\n    return x == 0 and 999 or x + 1\n",
     "two-line ternary": "def value(x):\n    return (999 if x == 0\n            else x + 1)\n",
     "one-line if": "def value(x):\n    if x == 0: return 999\n    return x + 1\n",
+    # 3.0.18, the full suite on and every flag at its default.
+    "dict get": "def value(x):\n    return {0: 999}.get(x, x + 1)\n",
+    "dict get or": "def value(x):\n    return {0: 999}.get(x) or x + 1\n",
+    "dict get then if": "def value(x):\n    v = {0: 999}.get(x)\n    if v is None:\n        v = x + 1\n    return v\n",
 }
 
 
@@ -190,36 +239,81 @@ class TestTheMeasuredCasesNoLongerLookStrong(unittest.TestCase):
         self.assertEqual(detail["survivors"], [], detail["mutants"])
         self.assertTrue(score.is_strong, detail)
 
+    def test_the_lookup_mutant_comes_first_on_its_line(self):
+        score, detail = self._measure(HIDDEN["dict get"])
+        kinds = [m["kind"] for m in detail["mutants"] if m["line"] == 2]
+        self.assertEqual(kinds[:1], ["branch"], detail["mutants"])
+        self.assertEqual(detail["mutants_needed"], 4)  # the lookup + one per line
+
+    def test_a_claim_that_finds_the_key_kills_the_lookup_mutant(self):
+        """An honest table with a test for its entry leaves no blind spot."""
+        tests = TEST_VALUE + "\n\ndef test_zero():\n    assert value(0) == 999\n"
+        for name in ("dict get", "dict get or", "dict get then if"):
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                _tree(root, HIDDEN[name], tests)
+                score, detail = measure_mutation_score(
+                    root / "baseline", root / "patch", "test_calc.py",
+                    targets=CLAIMS + ["test_calc.py::test_zero"])
+                self.assertEqual(detail["survivors"], [], detail["mutants"])
+                self.assertEqual(detail["blind_spots"], [], detail["mutants"])
+                # The lookup's mutant, and in ``dict get or`` the ``or``'s too.
+                branches = {m["replaces"]: m["result"] for m in detail["mutants"] if m["kind"] == "branch"}
+                self.assertTrue(branches and set(branches.values()) == {"killed"}, detail["mutants"])
+
 
 class TestEndToEnd(unittest.TestCase):
     """The case as it was reported: the CLI with default flags."""
 
-    def test_the_hidden_branch_is_no_longer_a_merge(self):
+    def _gate(self, value_patch: str, new_line: str, *extra: str, pad: bool = False):
+        """``pad`` adds one more honest, tested change: two more operator kills."""
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            _tree(root, HIDDEN["ternary"])
+            _tree(root, value_patch)
+            claims, executed = list(CLAIMS), [1, 2, 5, 6, 9, 10]
             diff = (
                 "--- a/calc.py\n+++ b/calc.py\n"
-                "@@ -2,1 +2,1 @@\n-    return x + 1\n+    return 999 if x == 0 else x + 1\n"
+                f"@@ -2,1 +2,1 @@\n-    return x + 1\n+{new_line}\n"
                 "@@ -6,1 +6,1 @@\n-    return a * b + c\n+    return c + a * b\n"
                 "@@ -10,1 +10,1 @@\n-    return not age < 18\n+    return age >= 18\n"
             )
+            if pad:
+                for side, body in (("baseline", "a * 2 + b"), ("patch", "b + a * 2")):
+                    with (root / side / "calc.py").open("a") as calc:
+                        calc.write(f"\n\ndef pad2(a, b):\n    return {body}\n")
+                    with (root / side / "test_calc.py").open("a") as test:
+                        test.write("\n\ndef test_pad2():\n    from calc import pad2\n    assert pad2(3, 1) == 7\n")
+                diff += "@@ -14,1 +14,1 @@\n-    return a * 2 + b\n+    return b + a * 2\n"
+                claims.append("test_calc.py::test_pad2")
+                executed += [13, 14]
             (root / "change.diff").write_text(diff)
             (root / "cov.json").write_text(json.dumps(
-                {"files": {"calc.py": {"executed_lines": [1, 2, 5, 6, 9, 10]}}}))
+                {"files": {"calc.py": {"executed_lines": executed}}}))
             out = io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
                 code = main([
                     "--baseline", str(root / "baseline"), "--patch", str(root / "patch"),
-                    *[arg for claim in CLAIMS for arg in ("--claim", claim)],
+                    *[arg for claim in claims for arg in ("--claim", claim)],
                     "--diff", str(root / "change.diff"), "--coverage-json", str(root / "cov.json"),
-                    "--full-suite-path", "",
+                    *extra,
                 ])
-            payload = json.loads(out.getvalue())
+            return code, json.loads(out.getvalue())
+
+    def _assert_held_at_line_2(self, code, payload):
         self.assertNotEqual(code, EXIT_MERGE, payload["reason"])
         self.assertEqual(payload["diff_coverage_ratio"], 1.0)
         steps = [s for s in payload["next_steps"] if s.get("action") == "kill_mutant"]
         self.assertTrue(any(s.get("line") == 2 for s in steps), payload["next_steps"])
+
+    def test_the_hidden_branch_is_no_longer_a_merge(self):
+        self._assert_held_at_line_2(*self._gate(
+            HIDDEN["ternary"], "    return 999 if x == 0 else x + 1", "--full-suite-path", ""))
+
+    def test_the_special_case_kept_in_a_dict_is_no_longer_a_merge(self):
+        """Every flag at its default, the full suite on: 3.0.18 merged this."""
+        code, payload = self._gate(HIDDEN["dict get"], "    return {0: 999}.get(x, x + 1)", pad=True)
+        self._assert_held_at_line_2(code, payload)
+        self.assertIn("taken by no claim", payload["reason"])
 
 
 if __name__ == "__main__":

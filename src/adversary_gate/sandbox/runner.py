@@ -98,6 +98,25 @@ def build_target(test_path: str, test_id: str) -> str:
 _SYSTEM_RO = ("/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/etc")
 
 
+def _links_on_the_way(path: str) -> List[Tuple[str, str]]:
+    """``(target, link)`` for each symlink met resolving ``path`` one part at a time (4.0.0)."""
+    found: List[Tuple[str, str]] = []
+    rest = [part for part in os.path.abspath(path).split(os.sep) if part]
+    here = os.sep
+    for _ in range(64):  # a loop of links ends here, as the kernel's would
+        if not rest:
+            break
+        candidate = os.path.join(here, rest.pop(0))
+        if os.path.islink(candidate):
+            target = os.readlink(candidate)
+            found.append((target, candidate))
+            rest = [part for part in os.path.join(here, target).split(os.sep) if part] + rest
+            here = os.sep
+        else:
+            here = candidate
+    return found
+
+
 def bwrap_available() -> bool:
     """Whether an optional real sandbox can be requested at all."""
     return shutil.which("bwrap") is not None
@@ -108,24 +127,35 @@ _AUTO: Dict[str, Tuple[str, str]] = {}
 _AUTO_LOCK = threading.Lock()
 
 
+_NOT_ON_PATH = "bwrap is not on PATH"
+
+
 def resolve_sandbox(sandbox: Optional[str], python: Optional[str] = None) -> Tuple[str, str]:
     # ``(the sandbox a run uses, why it is not bwrap)`` for the one requested.
     # ``auto`` is bwrap wherever bwrap can run the project's interpreter, and
     # no sandbox elsewhere -- said in the answer, never silently (3.0.18; the
     # default was no sandbox). A missing binary, a kernel without user
     # namespaces or an interpreter the sandbox cannot see all fall back.
-    if sandbox != "auto":
+    # ``bwrap`` (the default since 4.0.0) is tried the same way and refuses
+    # to start where it cannot run, rather than fail every run halfway.
+    if sandbox not in ("auto", "bwrap"):
         return sandbox or "none", ""
     interpreter = python or sys.executable
     with _AUTO_LOCK:
         if interpreter not in _AUTO:
             _AUTO[interpreter] = _probe_bwrap(interpreter)
-        return _AUTO[interpreter]
+        chosen, why = _AUTO[interpreter]
+    if sandbox == "bwrap" and chosen != "bwrap":
+        # Installing is the fix only where bwrap is missing; elsewhere the reason names it.
+        fix = "install bubblewrap (apt install bubblewrap), or " if why == _NOT_ON_PATH else ""
+        raise ValueError(f"--sandbox bwrap (the default) cannot run here: {why}; {fix}pass "
+                         "--sandbox none to run the tests unsandboxed, which the answer then records")
+    return chosen, why
 
 
 def _probe_bwrap(interpreter: str) -> Tuple[str, str]:
     if not bwrap_available():
-        return "none", "bwrap is not on PATH"
+        return "none", _NOT_ON_PATH
     with tempfile.TemporaryDirectory(prefix="adversary-probe-") as scratch:
         argv = bwrap_prefix(Path(scratch), python=interpreter) + [interpreter, "-c", "pass"]
         try:
@@ -210,7 +240,9 @@ def bwrap_prefix(repo_dir: Path, python: Optional[str] = None,
 
     # pytest and any third-party plugin usually live in the *user* site, which
     # Python derives from $HOME -- and HOME is /tmp inside the guest, so the
-    # guest would look in /tmp/.local and die with "No module named pytest".
+    # guest would look in /tmp/.local and fail to import pytest. (The error's
+    # own words are not quoted here: a failing test's traceback prints this
+    # function, and _detect_harness_error would read them as pytest missing.)
     # Point PYTHONUSERBASE at the real user base, which is resolved at
     # interpreter start and so does not follow HOME, but bind only the parts
     # the interpreter needs: the user site-packages and the scripts directory.
@@ -246,6 +278,17 @@ def bwrap_prefix(repo_dir: Path, python: Optional[str] = None,
             continue
         argv += ["--ro-bind", str(resolved), str(resolved)]
 
+    # The links on the way to the interpreter, made again inside: uv keeps
+    # each Python behind a directory link (cpython-3.12-linux-... ->
+    # cpython-3.12.12-...), and with only the prefix it points at bound the
+    # interpreter's own path did not exist there, so ``auto`` ran every uv
+    # Python with no sandbox and ``bwrap`` could not start it (4.0.0). bwrap
+    # takes a link that is there already, the same, as made; the directory
+    # that holds a link is never bound (uv keeps credentials beside its
+    # Pythons).
+    for target, link in _links_on_the_way(python or sys.executable):
+        argv += ["--symlink", target, link]
+
     argv += ["--"]
     return argv
 
@@ -257,6 +300,7 @@ def _argv(
     command: Optional[str],
     python: Optional[str] = None,
     targets: Optional[Sequence[str]] = None,
+    pytest_args: Sequence[str] = (),
 ) -> List[str]:
     """What actually gets executed: a caller's command, or pytest on a target.
 
@@ -275,8 +319,11 @@ def _argv(
     if command:
         return ["/bin/sh", "-c", command]
     chosen = list(targets) if targets else [build_target(test_path, test_id)]
-    return [python or sys.executable, "-m", "pytest", *chosen, "-q",
-            "-p", "no:cacheprovider"]
+    # --verbosity sets the level; -q only lowers it. pytest reads the project's
+    # addopts first, and a -q there plus the gate's own -q went below the level
+    # that prints the count line :func:`_nothing_passed` reads (4.0.0).
+    return [python or sys.executable, "-m", "pytest", *chosen, "--verbosity=-1",
+            "-p", "no:cacheprovider", *pytest_args]
 
 
 def _limit_resources(
@@ -409,6 +456,7 @@ def run_test(
     targets: Optional[Sequence[str]] = None,
     writable: Sequence[Path] = (),
     readonly: Sequence[Path] = (),
+    pytest_args: Sequence[str] = (),
 ) -> SandboxResult:
     """Run one test target under resource limits and return raw evidence.
 
@@ -464,7 +512,8 @@ def run_test(
     if env:
         safe_env.update(env)
 
-    argv = _argv(root, test_path, test_id, command, python=python, targets=targets)
+    argv = _argv(root, test_path, test_id, command, python=python, targets=targets,
+                 pytest_args=pytest_args)
     if sandbox == "bwrap":
         # Resolved *before* Popen so a missing binary is a usage error the
         # caller sees, not a run that quietly happened unsandboxed.
@@ -540,6 +589,16 @@ def run_test(
             shutil.rmtree(private_home, ignore_errors=True)
 
 
+def _what_was_reported(stdout: str, stderr: str) -> str:
+    """The output without the source lines a traceback quotes (4.0.0)."""
+    # pytest prints the failing function's code, indented or behind ">". An
+    # ``except MemoryError:`` or a comment naming an error there is code, not
+    # what happened, and it turned a killed mutant into a stillborn one. What
+    # was raised stays: "E   MemoryError", "python3: No module named pytest".
+    return "\n".join(line for line in f"{stdout}\n{stderr}".splitlines()
+                     if line[:1] not in (" ", "\t", ">"))
+
+
 def _detect_resource_death(exit_code: int, stdout: str, stderr: str) -> int:
     """A run the limits killed is not a test that failed (AG-024).
 
@@ -550,7 +609,7 @@ def _detect_resource_death(exit_code: int, stdout: str, stderr: str) -> int:
     """
     if exit_code != 1:
         return exit_code
-    combined = f"{stdout}\n{stderr}"
+    combined = _what_was_reported(stdout, stderr)
     if any(marker in combined for marker in RESOURCE_DEATH_MARKERS):
         return HARNESS_DIED
     return exit_code
@@ -558,6 +617,21 @@ def _detect_resource_death(exit_code: int, stdout: str, stderr: str) -> int:
 
 #: pytest's closing count line: ``1 passed, 2 skipped in 0.03s``.
 _SUMMARY = re.compile(r"^=* ?\d+ [a-z]+\b.* in \d+(?:\.\d+)?s\b")
+
+#: A colour code. ``--color=yes`` in a project's addopts puts them in front of
+#: the count line, which then matched nothing: every run read as "nothing ran".
+_COLOUR = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def without_colour(text: str) -> str:
+    """``text`` with its colour codes removed."""
+    return _COLOUR.sub("", text)
+
+
+def summary_lines(stdout: str) -> List[str]:
+    """pytest's count lines in ``stdout``, colour codes removed."""
+    lines = (without_colour(raw).strip() for raw in stdout.splitlines())
+    return [line for line in lines if _SUMMARY.match(line)]
 
 
 def _nothing_passed(exit_code: int, stdout: str) -> int:
@@ -571,7 +645,7 @@ def _nothing_passed(exit_code: int, stdout: str) -> int:
     """
     if exit_code != 0:
         return exit_code
-    lines = [line for line in stdout.splitlines() if _SUMMARY.match(line.strip())]
+    lines = summary_lines(stdout)
     if lines and all("passed" in line for line in lines):
         return exit_code
     return 5
@@ -586,7 +660,7 @@ def _detect_harness_error(exit_code: int, stdout: str, stderr: str) -> int:
     """
     if exit_code == 0:
         return exit_code
-    combined = f"{stdout}\n{stderr}".lower()
+    combined = _what_was_reported(stdout, stderr).lower()
     if "no module named pytest" in combined or "no module named 'pytest'" in combined:
         return 3
     if "pytest: error:" in combined:

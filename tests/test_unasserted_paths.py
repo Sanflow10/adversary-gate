@@ -216,6 +216,7 @@ class TestARefusedBaselineIsNeverMergeable(unittest.TestCase):
             fresh.mkdir()
             _git(fresh, "init", "-q")
             _git(fresh, "fetch", "-q", str(source), "HEAD:refs/remotes/origin/main")
+            _git(fresh, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
             tip = subprocess.run(["git", "-C", str(fresh), "rev-parse", "origin/main"],
                                  capture_output=True, text=True).stdout.strip()
             commit, refused = mcp_server._agent_base(fresh, "origin/main")

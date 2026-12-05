@@ -21,9 +21,14 @@ RUN useradd --system --uid 10001 --home-dir /home/gate --create-home gate \
 USER 10001
 ENV HOME=/home/gate
 
-# Policy belongs to whoever runs the container, never to the agent calling it:
-#   -e ADVERSARY_GATE_BASE_REF=origin/main -e ADVERSARY_GATE_POLICY="--coverage-floor 0.9"
-# This image has no bubblewrap, so the tests run unsandboxed inside it, and git
-# trusts any repository mounted into it: mount a throwaway clone, never your
-# working tree (e.g. -v "$PWD/throwaway":/work), and pass repo=/work.
+# This image has no bubblewrap and the gate refuses to start without it unless
+# told to (4.0.0). The container is the sandbox: the tests run unsandboxed inside
+# it, and git trusts any repository mounted into it. Mount a throwaway clone,
+# never your working tree (e.g. -v "$PWD/throwaway":/work), and pass repo=/work.
+ENV ADVERSARY_GATE_POLICY="--sandbox none"
+
+# Policy belongs to whoever runs the container, never to the agent calling it. A
+# policy of your own replaces the line above, so keep --sandbox none in it:
+#   -e ADVERSARY_GATE_BASE_REF=origin/main \
+#   -e ADVERSARY_GATE_POLICY="--sandbox none --coverage-floor 0.9"
 ENTRYPOINT ["adversary-gate-mcp"]

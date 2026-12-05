@@ -499,10 +499,11 @@ class TestSidesTogether(unittest.TestCase):
                 (root / side / "test_calc.py").write_text("def test_add():\n    assert 1 + 1 == 2\n")
             import adversary_gate.cli as cli
 
-            real_run, dirs = cli.run_test, []
+            real_run, dirs, listed = cli.run_test, [], []
 
             def spy(directory, *a, **k):
-                dirs.append(Path(directory))
+                # Listing the ids each side collects (4.0.0) is not a suite run.
+                (listed if k.get("pytest_args") == cli.COLLECT_ARGS else dirs).append(Path(directory))
                 return real_run(directory, *a, **k)
 
             out = root / "out.json"
@@ -515,26 +516,29 @@ class TestSidesTogether(unittest.TestCase):
                     *TestCliExitCodes.UNTRUSTED_COVERAGE,
                 ])
             payload = json.loads(out.read_text())
-            return root, dirs, payload
+            return root, dirs, listed, payload
 
     def test_full_suite_runs_alongside_on_a_copy(self):
         """Not in the directory the claims are running in, and recorded."""
-        root, dirs, payload = self._suite_dirs()
+        root, dirs, listed, payload = self._suite_dirs()
         self.assertEqual(len(dirs), 1)
         self.assertNotEqual(dirs[0], root / "patch")
         self.assertTrue(dirs[0].parent.name.startswith("adversary-suite-"))
         self.assertFalse(dirs[0].exists())  # removed before main returned
+        # The patch's ids are listed on the same copy, not where the mutants run.
+        self.assertEqual(listed, [dirs[0], root / "baseline"])
         self.assertIs(payload["execution"]["full_suite_alongside"], True)
         self.assertIs(payload["full_suite_ran"], True)
 
     def test_serial_sides_runs_the_suite_after_in_place(self):
-        root, dirs, payload = self._suite_dirs("--serial-sides")
+        root, dirs, listed, payload = self._suite_dirs("--serial-sides")
         self.assertEqual(dirs, [root / "patch"])
+        self.assertEqual(listed, [root / "patch", root / "baseline"])
         self.assertIs(payload["execution"]["full_suite_alongside"], False)
 
     def _suite_codes(self, codes):
         """Run with the full suite's exits forced, in call order: patch alongside,
-        baseline, then patch alone. Claim runs are left real."""
+        baseline, then patch alone. Claim runs and the id listings are left real."""
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for side in ("baseline", "patch"):
@@ -548,7 +552,7 @@ class TestSidesTogether(unittest.TestCase):
 
             def forced(directory, path, name, *a, **k):
                 result = real_run(directory, path, name, *a, **k)
-                if name == "" and left:
+                if name == "" and k.get("pytest_args") != cli.COLLECT_ARGS and left:
                     return dataclasses.replace(result, exit_code=left.pop(0))
                 return result
 

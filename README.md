@@ -10,6 +10,8 @@
 
 A fail-closed verification gate for patches written by AI coding agents. It runs your tests on the baseline and on the patch, mutation-tests only the lines the patch wrote, and answers `MERGE`, `BLOCK` or `INCONCLUSIVE` — where **uncertainty is a first-class result** instead of a silent approval. CLI, GitHub Action and MCP server.
 
+**What it is, and what it is not.** It measures a patch against a baseline and will not answer MERGE without evidence: whatever it could not measure comes back INCONCLUSIVE, and every number in the answer can be re-derived from the artefacts it records. It trusts what the operator sets (the baseline, the policy, the interpreter) and nothing the patch sets. It is not a security sandbox: bubblewrap contains careless tests, not hostile ones ([execution boundary](docs/EXECUTION_BOUNDARY.md)). And it is no more independent than the place it runs: an agent that can write the gate's interpreter, its policy, the MCP client's configuration or the repository's `.git`, or push to the branch the baseline names, can change the answer. Over MCP the answer goes back to the agent, which may report it wrongly or not ask at all: only a required check it cannot skip enforces anything. Run the gate where the agent cannot reach it, such as a CI runner, another user or a container, and protect the base branch (see [Rolling it out](#rolling-it-out)).
+
 **Python only, for now.** It measures Python/pytest repositories; on other stacks it runs your suite via `--test-command` but answers `INCONCLUSIVE`, never `MERGE` — see [Language support](docs/LANGUAGE_SUPPORT.md).
 
 ```bash
@@ -72,6 +74,9 @@ Before you paste:
   on an empty file. Stop at a git or coverage error and fix it; the gate's own
   exit 1 or 2 is its answer, not a failure. If you stop midway, run the last
   line (`git worktree remove`) before you start again.
+- **A virtualenv inside the project** is left out of the patch when it is the
+  top-level `.venv` or `venv` and git ignores it. Under another name, or not ignored, its
+  files read as code the patch added and the answer is `INCONCLUSIVE`.
 
 ```bash
 BASE=main                                         # or master: the commit before the agent's change
@@ -90,11 +95,11 @@ git worktree remove --force "$W/before"
 - **`--claim`**: replace it with the test that proves your fix (`path::test`).
 - **`--detach`** is there because `git worktree add` refuses a branch that is
   already checked out, and `main` usually is.
-- **The sandbox:** where bubblewrap (`bwrap`) is installed and can start, the
-  tests run inside it; where it is not (macOS, Android/Termux, some
-  containers), they run without one, with the same network and files as you.
-  Nothing is printed about it; the answer says which ran in
-  `execution.sandbox` and `execution.sandbox_note`.
+- **The sandbox:** the tests run inside bubblewrap (`bwrap`; on Debian and
+  Ubuntu, `apt install bubblewrap`). Where it is missing or cannot start (macOS,
+  Android/Termux, some containers) the gate stops with exit 3 and says why. Add
+  `--sandbox none` there: the tests then run with the same network and files as
+  you, and the answer records it in `execution.sandbox`.
 
 On a correct **one-line** fix the first answer is usually `exit 2` with
 `every claim held and the fix is proven, but suite strength's lower bound is ...`.
@@ -107,6 +112,8 @@ on the share the tests kill) takes at least 5. Then one of two things:
   small to measure at this floor ...; see next_steps`. The fix is proven; a
   person has to review the change (the Action's `small-change: review` passes
   the step with a warning for that, so keep a required review on the branch).
+  If a changed line has no mutant, as the `def` line of a new function, the
+  reason gives only the count and `small-change: review` does not apply.
 - **A mutant survived** (`0/3`, `2/3`): your test runs the line but does not
   check what the break changed. `next_steps` names the line. For a fix to
   `return max(0, price - price * pct / 100)`, `assert discount(100, 150) >= 0`
@@ -204,6 +211,9 @@ back INCONCLUSIVE instead of BLOCK (AG-033). The output records them under `exec
 variables and never their values. A run the memory limit killed (`MemoryError`,
 `Fatal process out of memory`, `Could not reserve enough space`…) is reported as
 the harness dying, not as a failing test: it says nothing about the patch.
+The gate looks for those phrases in the run's output, skipping indented lines
+and the source a traceback quotes, so a failing test that prints one of them
+on a line with no indent is read as the harness dying too.
 
 #### Not a pytest suite, or running a patch you have not seen?
 
@@ -212,9 +222,9 @@ the harness dying, not as a failing test: it says nothing about the patch.
 adversary-gate --baseline before --patch after \
       --test-path run_tests.sh --test-command "./run_tests.sh"
 
-# 2. every run is wrapped in bubblewrap by default wherever it can run
-#    (no network, private PID and /tmp, read-only system, only the repo
-#    writable); --sandbox bwrap refuses to start without it
+# 2. every run is wrapped in bubblewrap (no network, private PID and /tmp,
+#    read-only system, only the repo writable); this is the default, and the
+#    gate refuses to start where bubblewrap cannot run
 adversary-gate ... --sandbox bwrap
 
 # 3. both together -- the usual shape for a patch from someone else
@@ -224,10 +234,11 @@ adversary-gate ... --test-command "make check" --sandbox bwrap \
 
 `--test-command` needs no `--test-id` (there are no node IDs to name), and it
 feeds the collateral full-suite run too unless you pass `--full-suite-command`.
-The default, `--sandbox auto`, uses [bubblewrap](https://github.com/containers/bubblewrap)
-wherever it can run the project's interpreter and says in the answer when it
-could not; `--sandbox bwrap` refuses to start without it; `--sandbox none`
-turns it off for tests that need the network. Inside it the tests get no
+The default, `--sandbox bwrap`, runs every test in [bubblewrap](https://github.com/containers/bubblewrap)
+and refuses to start where it cannot run the project's interpreter (4.0.0;
+GitHub's hosted Ubuntu runners can); `--sandbox auto` uses it where it can and
+says in the answer when it could not; `--sandbox none` turns it off for tests
+that need the network, and the answer records that. Inside it the tests get no
 network, their own process, IPC and hostname namespaces, a private `/tmp` and
 no capabilities (`--cap-drop ALL`). There is no seccomp filter and the kernel is
 the host's: it contains a buggy patch, not a hostile one. See
@@ -238,7 +249,7 @@ Exit Codes for CI Integration:
 - `0` — **`MERGE`**: Every claim executed cleanly and cleared coverage & suite strength floors.
 - `1` — **`BLOCK`**: Regressions or collateral suite failures detected.
 - `2` — **`INCONCLUSIVE`**: Infrastructure error, missing test, missing coverage evidence, or weak suite (blocks merge).
-- `3` — **`USAGE_ERROR`**: Bad arguments, malformed JSON, or a coverage claim that was not declared as untrusted.
+- `3` — **`USAGE_ERROR`**: Bad arguments, malformed JSON, a coverage claim that was not declared as untrusted, or a sandbox that cannot run here. Nothing was judged.
 
 ---
 
@@ -270,7 +281,7 @@ jobs:
       - run: pip install -r requirements.txt pytest coverage
 
       - name: Run AdversaryGate
-        uses: Sanflow10/adversary-gate@v3
+        uses: Sanflow10/adversary-gate@v4
         with:
           base-sha: ${{ github.event.pull_request.base.sha }}
           evidence-log: 'evidence.jsonl'
@@ -291,7 +302,7 @@ from failing and branch on the `exit-code` output instead (2.13.0 and later):
 ```yaml
       - name: Run AdversaryGate
         id: gate
-        uses: Sanflow10/adversary-gate@v3
+        uses: Sanflow10/adversary-gate@v4
         continue-on-error: true
         with:
           base-sha: ${{ github.event.pull_request.base.sha }}
@@ -323,9 +334,13 @@ the one your `setup-python` step put there — or on the interpreter you name wi
 `timeout`, `cpu-seconds`, `memory`, `pass-env` and `env` are the CLI flags
 above.
 
-> **Which ref?** `v3.0.18` is the newest release, and the Release workflow that
-> publishes it also moves the floating `v3` tag, which follows every 3.x
-> release. Versions before 3.0.4 are unsupported. `@main` follows `main` and picks up whatever lands
+> **Which ref?** `v4.0.0` is the newest release, and the Release workflow that
+> publishes it also moves the floating `v4` tag, which follows every 4.x
+> release. `@v3` moves to 3.0.19: the fixes to the answers, with the old
+> defaults (`sandbox: auto`, the MCP baseline pin optional), and no fixes after
+> that. Moving from `@v3` to `@v4` needs bubblewrap on the runner, or
+> `sandbox: none`; GitHub's hosted Ubuntu runners have it. The
+> [CHANGELOG](CHANGELOG.md) says how to keep honest patches merging. `@main` follows `main` and picks up whatever lands
 > next. For
 > anything that matters, pin the full commit SHA instead
 > (`uses: Sanflow10/adversary-gate@<full-sha>`), which cannot be moved under
@@ -346,7 +361,10 @@ invented. `coverage-command` defaults to `coverage run -m pytest` + `coverage js
 (with per-test contexts when claims are discovered), and `coverage` in it is
 coverage.py on *your* interpreter — installed beside it, not into it, when it
 is missing. Override it to point at your own suite, or pass `coverage-json` to
-supply the artefact yourself.
+supply the artefact yourself. It runs in the checkout the gate then judges, so
+any file it writes there (a log, a lock file, `.coverage`) is deleted before the
+gate starts and listed in the step's log: the gate judges the checkout as it
+was before the pass. A test that needs a generated file must create it itself.
 
 **Everything it derived is plain `git` and coverage.py you could run by hand.** When
 you would rather assemble it yourself — a monorepo, a generated diff, coverage
@@ -361,7 +379,7 @@ from a non-coverage.py tool — pass the paths explicitly instead:
           coverage json -o coverage.json
 
       - name: Run AdversaryGate
-        uses: Sanflow10/adversary-gate@v3
+        uses: Sanflow10/adversary-gate@v4
         with:
           baseline: './baseline'
           patch: './patch'
@@ -386,12 +404,12 @@ pip install adversary-gate
 ```
 
 PyPI gets each release from a signed tag through Trusted Publishing, and every
-file carries a PyPI provenance attestation. Versions before 3.0.4 are
+file carries a PyPI provenance attestation. Versions before 4.0.0 are
 unsupported: each lacks fail-open fixes (a patch reaching `MERGE` it should
 not) that came after it. To pin the version:
 
 ```bash
-pip install adversary-gate==3.0.18
+pip install adversary-gate==4.0.0
 ```
 
 The same build is attached to the GitHub Release, at a plain public URL — no
@@ -399,7 +417,7 @@ PyPI, no GitHub login:
 
 ```bash
 # The tag carries the "v", the filename does not.
-pip install https://github.com/Sanflow10/adversary-gate/releases/download/v3.0.18/adversary_gate-3.0.18-py3-none-any.whl
+pip install https://github.com/Sanflow10/adversary-gate/releases/download/v4.0.0/adversary_gate-4.0.0-py3-none-any.whl
 ```
 
 Or follow `main` instead of a release:
@@ -413,7 +431,7 @@ PYTHONPATH=src python3 -m adversary_gate --help                   # from a clone
 |---|---|---|
 | `pip install adversary-gate` (PyPI) | the latest release, attested | network |
 | GitHub Release wheel | the same release | nothing but `pip` |
-| `uses: Sanflow10/adversary-gate@v3` | the latest 3.x release | GitHub Actions |
+| `uses: Sanflow10/adversary-gate@v4` | the latest 4.x release | GitHub Actions |
 | `pip install git+https://…adversary-gate.git` | `main` | network |
 | `PYTHONPATH=src python3 -m adversary_gate` | `main`, from a clone | nothing |
 
@@ -436,16 +454,16 @@ adversary-gate-mcp --print-hermes-skill    # SKILL.md for ~/.hermes/skills/adver
 adversary-gate-mcp --print-hermes-config   # the mcp_servers block for ~/.hermes/config.yaml
 ```
 
-Tools: `verify_repo(repo, claims?, pytest_args?, base_ref?)` and `gate_policy()`. `verify_repo` judges the repository's **working tree** — committed or not, untracked files included — against a baseline: it writes the baseline commit's tree into a scratch directory, every file as committed (not with `git archive`, which applies the repository's export attributes — AG-044), writes the diff, runs coverage.py with per-test contexts (data file in a scratch directory, nothing written into the repo), discovers the claims when none are named, and runs the gate. The answer carries `decision`, `mergeable`, `fix_proven`, every claim's `oracle`, and the full artefact.
+Tools: `verify_repo(repo, claims?, pytest_args?, base_ref?)` and `gate_policy()`. `verify_repo` judges the repository's **working tree** — committed or not, untracked files included — against a baseline: it writes the baseline commit's tree into a scratch directory, every file as committed (not with `git archive`, which applies the repository's export attributes — AG-044), writes the diff, runs coverage.py with per-test contexts (data file in a scratch directory, nothing written into the repo), discovers the claims when none are named, and runs the gate. The answer carries `decision`, `mergeable`, `fix_proven`, every claim's `oracle`, and the full artefact — and, since 4.0.0, `judged_tree`, the git tree id of the files it judged: the commit that lands must have it (`git rev-parse <commit>^{tree}`), or something changed after the answer. A repository whose `.gitattributes` converts line endings or runs a filter gets another id for the same files.
 
 **The agent says what to judge; the operator says how strictly, and against what.** The tool arguments name evidence only. Everything that decides the answer comes from the server's environment, set in the agent's MCP config by whoever runs it:
 
 | Variable | Why the agent may not set it |
 |---|---|
-| `ADVERSARY_GATE_POLICY` | gate flags (`--sandbox bwrap`, `--triage jev`, which sends the diff out of the machine, see below; floors). An agent that can pass `--coverage-floor 0` grades itself. Evidence flags here are refused, and so is a flag not spelled out in full (3.0.18). |
-| `ADVERSARY_GATE_BASE_REF` | the baseline **is** the oracle: an agent could commit a rewritten test and name that commit as the base. Unpinned, the agent's `base_ref` (default `HEAD`) must already be on a remote-tracking branch — a commit the agent made locally is refused with `inconclusive` and nothing runs (3.0.11; before, any commit was taken) — and be a remote tip or the point where `HEAD` left one (3.0.18). That narrows which commits an agent can name; it does not make the choice the operator's, so pin the baseline when it matters; the answer says `"baseline_chosen_by": "agent"`. An agent that can push, write `.git/refs/remotes` or move `HEAD` itself gets past that check. **Pin a commit id or a remote-tracking ref (`origin/main`)**: a pin on a local branch, a tag or `HEAD` moves when the agent commits or tags, so it is refused with `inconclusive` unless `ADVERSARY_GATE_ALLOW_LOCAL_PIN=1` says the agent cannot write the repository (3.0.18). Pinning names the baseline; it is not a defence against an agent that can write the repository's `.git` (its refs, objects or configuration) — run such an agent where it cannot, as with any code that runs with your privileges. |
+| `ADVERSARY_GATE_POLICY` | gate flags (`--sandbox none` where bubblewrap cannot run, `--triage jev`, which sends the diff out of the machine, see below; floors). An agent that can pass `--coverage-floor 0` grades itself. Evidence flags here are refused, and so is a flag not spelled out in full (3.0.18). |
+| `ADVERSARY_GATE_BASE_REF` | the baseline **is** the oracle: an agent could commit a rewritten test and name that commit as the base. **Required since 4.0.0**: unset, `verify_repo` answers `inconclusive` and runs nothing. With the requirement turned off (below), the agent's `base_ref` (default `HEAD`) must be the tip of a remote's default branch (`refs/remotes/<remote>/HEAD`, which a clone sets) or the point where `HEAD` left it; a local commit, an older pushed one or another branch's tip is refused and nothing runs. That narrows which commits an agent can name; it does not make the choice the operator's: the answer says `"baseline_chosen_by": "agent"`, and an agent that can push, write `.git` or move `HEAD` itself gets past that check. **Pin a commit id or a remote-tracking ref (`origin/main`)**: a pin on a local branch, a tag or `HEAD` moves when the agent commits or tags, so it is refused with `inconclusive` unless `ADVERSARY_GATE_ALLOW_LOCAL_PIN=1` says the agent cannot write the repository (3.0.18). Pinning names the baseline; it is not a defence against an agent that can write the repository's `.git` (its refs, objects or configuration) — run such an agent where it cannot, as with any code that runs with your privileges. |
 | `ADVERSARY_GATE_PYTHON` | the interpreter's site-packages are harness too — a plugin installed there runs inside pytest. Use one the agent cannot write to. |
-| `ADVERSARY_GATE_REQUIRE_PINNED_BASE` | `1` makes the pin above mandatory: without `ADVERSARY_GATE_BASE_REF`, `verify_repo` answers `inconclusive` and runs nothing, rather than judge against a baseline the agent named. Off by default, so servers that rely on `base_ref` keep working; `gate_policy` reports it as `baseline_pin_required`. |
+| `ADVERSARY_GATE_REQUIRE_PINNED_BASE` | the pin above is mandatory by default (4.0.0; it was opt-in before): without `ADVERSARY_GATE_BASE_REF`, `verify_repo` answers `inconclusive` and runs nothing, rather than judge against a baseline the agent named. Only `0`, `false` or `no` turns that off, for a server that relies on `base_ref`; `gate_policy` reports it as `baseline_pin_required`. |
 
 `pytest_args` accepts test paths only; an option (`-p evil`) is refused. The shipped Hermes skill tells the agent to call the gate before saying "done", to fix code rather than tests on `block`, to never report `inconclusive` as success, and to promote a self-written skill only on `merge`.
 
@@ -504,7 +522,15 @@ adversary-gate ... --diff change.diff --triage jev     # --triage-threshold 0.70
 2. **Keep the policy where the agent cannot write it.** The floors and flags
    live in the workflow file; protect it (CODEOWNERS, branch protection). An
    agent that can edit them, or pass `--coverage-floor 0`, grades itself.
-3. **Then make it required**, and route `INCONCLUSIVE` to a person rather than
+3. **Keep the baseline where the agent cannot write it either.** Every
+   answer is relative to the base branch: a bug pushed there together with a
+   test that agrees with it is the baseline from then on, and later patches
+   are measured against it. Protect that branch (no direct push, no
+   force-push, no bypass for the agent's token), give the agent a token for
+   its own branches only. The Action pins the pull request's own base commit;
+   over MCP, pin the protected branch (`origin/main`), since a commit id
+   pinned for good ages and the diff fills with other people's changes.
+4. **Then make it required**, and route `INCONCLUSIVE` to a person rather than
    to a red X (`small-change: review` for changes too small to measure).
 
 This is a summary, not legal advice; the [LICENSE](LICENSE) and [NOTICE](NOTICE)

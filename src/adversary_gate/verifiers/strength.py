@@ -55,19 +55,23 @@ import io
 import keyword
 import math
 import os
+import re
 import secrets
 import shutil
 import string
+import subprocess
 import tempfile
 import time
 import tokenize
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, replace
+from itertools import chain
 from pathlib import Path
 from statistics import NormalDist
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from adversary_gate.core.exitmap import PYTEST_OK, PYTEST_TESTS_FAILED
+from adversary_gate.core.path_policy import _VENV_PARTS
 from adversary_gate.sandbox.runner import DEFAULT_PROCESSES, run_test
 from adversary_gate.verifiers.testpaths import is_test_path as _is_test_path
 from adversary_gate.verifiers.testpaths import is_test_rel as _is_test_rel
@@ -436,13 +440,47 @@ def _python_files(root: Path) -> List[Path]:
     )
 
 
-def changed_source_files(baseline_dir: Path, patch_dir: Path) -> List[str]:
+def _environments(root: Path) -> Tuple[str, ...]:
+    """Folders of virtualenvs inside a checkout that git ignores, each ending in ``/``."""
+    # Two things must hold, as a ``pyvenv.cfg`` alone is one line to fake:
+    # git ignores the folder, so no commit of the patch carries it; and no
+    # ``import`` reaches it from the project -- below ``.venv`` (a dot) or a
+    # top-level ``venv`` (the standard library's module wins over a folder with
+    # no ``__init__.py``), or in ``python3.x/``.
+    found: List[str] = []
+    for current, dirs, files in os.walk(root):
+        here = Path(current)
+        if "pyvenv.cfg" in files:
+            rel = here.relative_to(root).as_posix()
+            hidden = rel == "venv" and "__init__.py" not in files or here != root and here.name.startswith(".")
+            parts = [here / name for name in sorted(_VENV_PARTS.intersection(dirs))]
+            found += [path.relative_to(root).as_posix() + "/" for part in parts
+                      for path in ([part] if hidden else sorted(part.glob("python*/site-packages")))
+                      if _git_ignores(root, path)]
+    return tuple(found)
+
+
+def _git_ignores(root: Path, path: Path) -> bool:
+    try:
+        return subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(root), "check-ignore", "-q",
+                               "--", str(path.relative_to(root))], stderr=subprocess.DEVNULL).returncode == 0
+    except OSError:
+        return False
+
+
+def changed_source_files(baseline_dir: Path, patch_dir: Path,
+                         changed_paths: Optional[Iterable[str]] = None) -> List[str]:
     """Relative paths of non-test ``.py`` files the patch actually changed.
 
     Added, modified and deleted files all count as changed: a deletion is a
     change to the code under test even though there is nothing left to mutate
     in the patch side.
     """
+    # A ``.venv`` in the project, as ``uv`` and the README's first run have it,
+    # read as hundreds of files the patch added, and no patch could MERGE
+    # (4.0.0). Only with a diff to say what the patch wrote.
+    named = set(changed_paths or ())
+    environments = _environments(Path(patch_dir)) if named else ()
 
     def snapshot(root: Path) -> Dict[str, bytes]:
         out: Dict[str, bytes] = {}
@@ -462,7 +500,8 @@ def changed_source_files(baseline_dir: Path, patch_dir: Path) -> List[str]:
     # deleting ``pkg/gone.py`` returned ``[]``, which left ``changed_files``
     # empty, kept ``suite_strength_unverified`` false and let the patch reach
     # MERGE with no strength measurement at all.
-    return sorted(rel for rel in set(base) | set(patch) if base.get(rel) != patch.get(rel))
+    return sorted(rel for rel in set(base) | set(patch) if base.get(rel) != patch.get(rel)
+                  and (rel in named or not rel.startswith(environments)))
 
 
 def deleted_source_files(baseline_dir: Path, patch_dir: Path) -> List[str]:
@@ -599,6 +638,9 @@ def changed_foreign_source_files(
         if Path(rel).suffix.lower() in _DATA_SUFFIXES and not _is_test_path(rel) \
                 and _mentions(named, rel):
             code.add(rel)
+    # A virtualenv's interpreter and compiled modules, as its ``.py`` files.
+    environments = _environments(Path(patch_dir)) if named_by_diff else ()
+    candidates = {rel for rel in candidates if rel in named_by_diff or not rel.startswith(environments)}
     return sorted(
         rel
         for rel in candidates
@@ -629,22 +671,38 @@ _TEXT_RUNNERS = frozenset({"exec", "eval", "compile", "run_path", "run_module",
                            "import_module", "__import__"})
 
 
+def _only_a_regex(call: ast.Call) -> bool:
+    """``re.compile(pattern)`` or with flags: the built-in ``compile`` takes three arguments."""
+    func = call.func
+    return (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
+            and (func.value.id, func.attr) == ("re", "compile") and len(call.args + call.keywords) < 3
+            and not any(isinstance(arg, ast.Starred) for arg in call.args)
+            and all(keyword.arg for keyword in call.keywords))
+
+
 def _runs_text(source: bytes) -> bool:
-    """True when ``source`` calls one of :data:`_TEXT_RUNNERS`, by any spelling."""
+    """True when ``source`` names one of :data:`_TEXT_RUNNERS`, called there or not."""
+    # ``start = builtins.exec`` and ``from subprocess import run as go`` named one
+    # without calling it, and the text they ran reached MERGE (3.0.18). A name
+    # put together at run time (``"ex" + "ec"``) is the open case.
     try:
-        tree = ast.parse(source)
+        nodes = list(ast.walk(ast.parse(source)))
     except (SyntaxError, ValueError):
         return False
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            func = node.func
-            name = func.id if isinstance(func, ast.Name) else \
-                func.attr if isinstance(func, ast.Attribute) else None
-            if name in _TEXT_RUNNERS:
-                return True
-        elif isinstance(node, ast.Name) and node.id in _TEXT_RUNNERS:
-            return True  # passed around, aliased: ``run = exec``
-    return False
+    regexes = {node.func for node in nodes if isinstance(node, ast.Call) and _only_a_regex(node)}
+    names: set = set()
+    for node in nodes:
+        if isinstance(node, ast.Name):
+            names.add(node.id)
+        elif isinstance(node, ast.Attribute) and node not in regexes:
+            names.add(node.attr)
+        elif isinstance(node, ast.ImportFrom):
+            names.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.Subscript):  # ``vars(builtins)["exec"]``
+            names.add(getattr(node.slice, "value", None))
+        elif isinstance(node, ast.Call) and getattr(node.func, "id", None) == "getattr":
+            names.update(getattr(arg, "value", None) for arg in node.args)
+    return not _TEXT_RUNNERS.isdisjoint(names)
 
 
 def _resident_runners(root: Path) -> List[bytes]:
@@ -747,7 +805,7 @@ def classify_changes(
     evaluated the AG-012 guard that stops unjudged source reaching MERGE.
     """
     return {
-        "changed_files": changed_source_files(Path(baseline_dir), Path(patch_dir)),
+        "changed_files": changed_source_files(Path(baseline_dir), Path(patch_dir), changed_paths),
         "foreign_changed_files": changed_foreign_source_files(
             Path(baseline_dir), Path(patch_dir), changed_paths
         ),
@@ -1290,9 +1348,53 @@ def _statement_sites(source: str, edited: set, operator_rows: set,
     return sites, sorted(set(uncovered))
 
 
+def _new_name_sites(source: str, before: str, row: int) -> List[Mutation]:
+    """Deletion, then ``None`` for the value, when all ``row`` does is name something new to ``before``."""
+    lines = source.split("\n")
+    tree = ast.parse(source)
+    here = [node for node in ast.walk(tree) if isinstance(node, ast.stmt) and node.lineno == row]
+    # Alone on its line: ``TOP = 10; HOSTS = ["a"] + ["0.0.0.0/0"]`` would let
+    # the new name answer for the other one, and so would ``if x: TOP = 10``.
+    if len(here) != 1 or lines[row - 1][:here[0].col_offset].strip():
+        return []
+    node = here[0]
+    if isinstance(node, ast.Assign):
+        names = node.targets
+    elif isinstance(node, ast.AnnAssign) and node.value is not None:
+        names = [node.target]
+    else:
+        return []
+    known = set(re.findall(r"\w+", before))
+    if (not all(isinstance(name, ast.Name) and name.id not in known for name in names)
+            or any(isinstance(part, ast.NamedExpr) for part in ast.walk(node))
+            or ast.unparse(node.value) == "None"):
+        return []
+
+    def where(part: ast.AST) -> Tuple[Tuple[int, int], Tuple[int, int]]:
+        return ((part.lineno, _char_col(lines, part.lineno, part.col_offset)),
+                (part.end_lineno, _char_col(lines, part.end_lineno, part.end_col_offset)))
+
+    return [(*where(node), "pass"), (*where(node.value), "None")]
+
+
+def _unborn_rows(entries: Iterable[Mapping[str, Any]]) -> List[Tuple[str, int]]:
+    """``(file, line)`` of each line whose every mutant was stillborn."""
+    by_row: Dict[Tuple[str, int], List[object]] = {}
+    for m in entries:
+        if m.get("result") != "no-op":
+            by_row.setdefault((m["file"], m["line"]), []).append(m.get("result"))
+    return sorted(row for row, results in by_row.items() if all(r == "stillborn" for r in results))
+
+
 def _char_col(lines: List[str], row: int, byte_col: int) -> int:
     """``ast`` columns count UTF-8 bytes; :func:`_apply` splices characters."""
     return len(lines[row - 1].encode("utf-8")[:byte_col].decode("utf-8", errors="ignore"))
+
+
+#: Dict methods whose default stands for the key not being there (4.0.0): the
+#: name and how many positional arguments a call of it with a default takes.
+#: ``pop(k)`` is left out, its other branch is an exception, not a value.
+_LOOKUPS = {"get": (1, 2), "setdefault": (1, 2), "pop": (2,)}
 
 
 def _branch_sites(source: str, edited: set) -> Dict[int, List[Mutation]]:
@@ -1322,6 +1424,12 @@ def _branch_sites(source: str, edited: set) -> Dict[int, List[Mutation]]:
         return {}
     lines = source.split("\n")
     found: List[Tuple[int, Mutation]] = []
+    # A special case can sit in data too: ``{0: 999}.get(x, x + 1)`` has no
+    # conditional, and by default the gate changes no literal. The lookup is
+    # replaced by its default, which survives when no claim looks up a key
+    # that is there. A call whose value is thrown away (``kwargs.pop("t",
+    # None)`` on its own line) is left out: no value of it reaches a claim.
+    discarded = {id(stmt.value) for stmt in ast.walk(tree) if isinstance(stmt, ast.Expr)}
 
     def where(node: ast.AST) -> Tuple[Tuple[int, int], Tuple[int, int]]:
         return ((node.lineno, _char_col(lines, node.lineno, node.col_offset)),
@@ -1351,6 +1459,13 @@ def _branch_sites(source: str, edited: set) -> Dict[int, List[Mutation]]:
                     add(depth, start, end, f"({text(kept, kept)})")
             else:
                 add(depth, start, end, f"({text(node.values[0], node.values[-2])})")
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+              and node.func.attr in _LOOKUPS and len(node.args) in _LOOKUPS[node.func.attr]
+              and not node.keywords and not any(isinstance(arg, ast.Starred) for arg in node.args)
+              and id(node) not in discarded
+              and set(range(node.lineno, node.end_lineno + 1)) & edited):
+            default = node.args[1:]
+            add(depth, *where(node), f"({text(default[0], default[0])})" if default else "(None)")
         elif isinstance(node, ast.If) and node.body and node.body[0].lineno == node.test.end_lineno:
             if {node.lineno, node.test.end_lineno} & edited:
                 add(depth, *where(node.test), "False")
@@ -1574,6 +1689,7 @@ def measure_mutation_score(
         )
 
     originals: Dict[str, str] = {}
+    befores: Dict[str, str] = {}
     pairing: Dict[str, Dict[str, object]] = {}
     edited_rows: Dict[str, set] = {}
     by_line: Dict[Tuple[str, int], List[Mutation]] = {}
@@ -1619,6 +1735,7 @@ def measure_mutation_score(
         except (OSError, UnicodeDecodeError):
             continue
         originals[rel] = source
+        befores[rel] = before
         edited = changed_lines(before, source)
         if not edited:
             # Only lines removed: nothing the patch wrote is left to break. Said
@@ -1945,9 +2062,36 @@ def measure_mutation_score(
                 by_index = dict(pair for lane in lanes for pair in lane.result())
             outcomes = [by_index[i] for i in range(len(jobs))]
 
+        def _second_tries() -> Iterable[Tuple[Any, Tuple[Any, bool]]]:
+            # The loop below asks for these after the last planned mutant, when
+            # every result is in. Deleting ``HIGH = 10`` breaks ``from limits
+            # import HIGH`` and ``*`` for ``/`` breaks a path join on import: no
+            # test ran, and no test could be written that answered the line.
+            # Deletion first: where the name has another value to fall back on
+            # (a base class, ``import *``) it runs, and the claims answer it.
+            # Only a name no changed file had: a value old code reads changes
+            # what that code does, and a claim that breaks on ``None`` may not
+            # look at the part that changed (``HOSTS = ["a"] + ["0.0.0.0/0"]``).
+            # ``from conf import ALLOWED as HOSTS`` hands the new one to old code.
+            renamed = [alias.name for rel in canary_files for node in ast.walk(ast.parse(originals[rel]))
+                       if isinstance(node, ast.ImportFrom) for alias in node.names if alias.asname]
+            before = "\n".join([*befores.values(), *renamed])
+            for rel, row in _unborn_rows(detail["mutants"]):  # type: ignore[arg-type]
+                for site in _new_name_sites(originals[rel], before, row):
+                    if (rel, site) in plan:
+                        continue
+                    entry: Dict[str, object] = {"file": rel, "line": row, "replaces": site[2],
+                                                "kind": "statement", "second_try": True}
+                    detail["mutants"].append(entry)  # type: ignore[union-attr]
+                    mutant = "\n".join(_apply(originals[rel].split("\n"), *site))
+                    job = (entry, Path(rel), mutant, originals[rel])
+                    yield job, (_attempt(work, job), False)
+                    if entry["result"] != "stillborn":
+                        break
+
         counted = killed = 0
         survivors: List[str] = []
-        for job, (outcome, contended) in zip(jobs, outcomes):
+        for job, (outcome, contended) in chain(zip(jobs, outcomes), _second_tries()):
             entry = job[0]
             if not isinstance(outcome, BaseException) and contended and _ambiguous(outcome):
                 # Slowed or hung? Only a run with nothing beside it says, and
@@ -2047,13 +2191,9 @@ def measure_mutation_score(
     # A line whose every mutant was stillborn was never judged: a mutant that
     # breaks the import (``HOSTS = ["a"] + ["0.0.0.0/0"]``, ``+`` -> ``-``)
     # stops collection, exit 2, and left the ratio with only a note -- the
-    # other lines' kills merged a change no claim had looked at (3.0.12).
-    by_row: Dict[str, List[object]] = {}
-    for m in entries:
-        if m.get("result") != "no-op":  # type: ignore[union-attr]
-            by_row.setdefault(f"{m['file']}:{m['line']}", []).append(m.get("result"))  # type: ignore[index,union-attr]
-    unborn = sorted(row for row, results in by_row.items()
-                    if results and all(r == "stillborn" for r in results))
+    # other lines' kills merged a change no claim had looked at (3.0.12). A
+    # new name got a second mutant by now, its value ``None`` (4.0.0).
+    unborn = [f"{rel}:{row}" for rel, row in _unborn_rows(entries)]  # type: ignore[arg-type]
     if unborn:
         detail["stillborn_lines"] = unborn
         detail["blind_spots"] = [f"{row} -> every mutant stillborn" for row in unborn]

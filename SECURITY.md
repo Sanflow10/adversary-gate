@@ -21,6 +21,14 @@ Concretely, the report-worthy class includes:
 - a way to bypass `--require-network-isolation` or `--sandbox bwrap` such that
   the run proceeds while the property does not hold.
 
+## Supported versions
+
+Only the newest release gets fixes. 3.0.19, where the floating `v3` tag
+moves, has the 4.0.0 fixes to the answers but the 3.0.18 defaults: with
+`--sandbox auto` the tests run with no sandbox where bubblewrap cannot run, and
+the MCP server lets the agent name the baseline unless the operator pins one.
+3.0.18 and earlier have the wrong `MERGE`s the CHANGELOG lists under 4.0.0.
+
 ## Scope
 
 **In scope:** `src/`, `action.yml`, `.github/workflows/`, `tests/`, packaging
@@ -43,8 +51,8 @@ Concretely, the report-worthy class includes:
 These are open, deliberate, and are **not** reports unless you can show one of
 them produces a `MERGE` it should not:
 
-- **The test code runs with your privileges.** The sandbox (on by default
-  where bubblewrap can run, `--sandbox bwrap` to require it) adds no
+- **The test code runs with your privileges.** The sandbox (bubblewrap, required
+  by default since 4.0.0; `--sandbox none` turns it off) adds no
   network, a private PID namespace, a private `/tmp`, a read-only system tree
   and a repository that is the only writable path (the coverage pass of the
   MCP tool and of the Action's `base-sha` mode also writes one fresh directory
@@ -66,7 +74,7 @@ them produces a `MERGE` it should not:
   write outside them -- a file in `/tmp`, the bytecode cache the runs share --
   and a later run can read it. With bubblewrap each run has its own `/tmp` and
   the cache is read-only. When `--sandbox auto` falls back to none, the answer
-  says so (`sandbox_note`); for untrusted patches require `--sandbox bwrap`.
+  says so (`sandbox_note`); for untrusted patches keep the default, `bwrap`.
 - **A claim written to recognise the measurement can still pass it.** The
   neutral copy that catches a claim reading the code has markers drawn at
   random, a random size and the file's own times (3.0.18), but a claim that
@@ -85,6 +93,11 @@ them produces a `MERGE` it should not:
   read too: a module reached only through a name built at run time, or an
   import path the resolver does not match, is not caught. Declare a real test
   helper with `--test-support`; do not place product code under a test path.
+- **A document can hold code.** A changed document counts as code when a
+  changed module names something that runs text (`exec`, `subprocess.run`, a
+  loader). A module that builds that name at run time, or runs the text through
+  a library the gate does not know, is not caught. Look twice at a patch whose
+  code opens a document the same patch changed.
 - **The evidence log is not tamper-evident.** `evidence.jsonl` is plain JSON
   lines, rotated at 20 MiB with the oldest file dropped; whoever can write it
   can edit it, and nothing in it shows that. Each decision record carries

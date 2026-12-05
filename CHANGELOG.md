@@ -11,7 +11,7 @@ Duas regras que este arquivo obedece, e que valem mais que o formato:
    release, e este projeto já sofreu com README dizendo uma coisa e pacote
    dizendo outra (ver [`docs/AUDITORIA_CONFRONTO_v2.0.2.md`](docs/AUDITORIA_CONFRONTO_v2.0.2.md)).
 
-Versions before 3.0.4 are unsupported; their sections below are history.
+Versions before 4.0.0 are unsupported; their sections below are history.
 
 Versions before 3.0.4 are no longer distributed: their tags, GitHub Releases
 and PyPI files were removed, so the routes the sections below name for them
@@ -32,7 +32,250 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
 
 ---
 
-## [Unreleased]
+## [4.0.0] — 2026-12-05
+
+A security release: up to 3.0.18 the gate could answer `MERGE` to a patch it
+had not judged in full, in several of the cases below. Others are honest
+patches that got `INCONCLUSIVE` for no good reason.
+
+> **Before upgrading.** Two defaults changed, and either can stop a setup that
+> worked on 3.0.18, which is why this is 4.0.0 and not 3.1.0: the gate needs
+> bubblewrap unless you pass another `--sandbox`, and the MCP server needs
+> `ADVERSARY_GATE_BASE_REF`. Both are under "Changed". 3.0.19, where the
+> floating `v3` tag moves, has the fixes to the answers below with 3.0.18's two
+> defaults.
+
+**Keeping honest patches merging.** More of them go to a person now, each
+with the reason in the answer. What to do about each:
+
+- *A dependency list, lockfile, `CODEOWNERS`, workflow or editor setting
+  changed with the code* (`mutation.changed_outside_tests`): no test shows what
+  they do. Send them in a pull request of their own; the code is then judged
+  without them, and the other one goes to a person, as it should.
+- *A test the baseline had was edited in the same patch as the source*
+  (`human_review_test_edit`): put new tests in a new file, or add new test
+  functions at the end of the old one without changing what is there.
+- *A document changed with a module that runs text or starts a process*
+  (`mutation.foreign_changed_files` lists the documents): documents in a pull
+  request of their own.
+- *The Action stops with exit 4 because the checkout differs from `HEAD`*: a
+  step before it wrote files git does not ignore. Add them to `.gitignore`, or
+  run the gate before that step.
+- *A change too small to measure*: see
+  [Small changes](docs/HOW_IT_DECIDES.md#small-changes-why-a-correct-one-line-fix-is-inconclusive);
+  in the Action, `small-change: review` sends it to a person instead of a red X.
+
+### Fixed
+
+Wrong answers, each confirmed on a small repository and each with a test
+that fails without the fix.
+
+- **A project's `addopts` no longer hides pytest's count line.** pytest reads
+  `addopts` before the gate's own options. A `-q` there, added to the gate's
+  `-q`, dropped below the level that prints the count line, and `--color=yes`
+  put colour codes in front of it: every run read as "nothing ran" and the
+  answer was INCONCLUSIVE "no tests collected". The gate now passes
+  `--verbosity=-1` and reads the line with colour codes removed (the skip
+  count of a `--full-suite-command` included). Tests:
+  `test_project_pytest_options.py`.
+- **A diff that writes a move as a rename is refused.** git detects moves by
+  default and writes a file moved unchanged as `rename from` / `rename to`,
+  with no `---`/`+++` pair, so the path it moved to never reached the path
+  policy. The Action and the MCP server already diff with `--no-renames`; a
+  diff passed with `--diff` that still holds a rename or a copy is now a usage
+  error that says how to make it again (the README's recipes already pass
+  `--no-renames`). Tests: `test_diff_moves.py`.
+- **A baseline test the patch's code no longer collects is not a pass.** A
+  test defined under a condition on the code (`if hasattr(calc, "scale"):`, a
+  parametrize list built from it) is neither run nor skipped once the patch
+  removes what it looks for, and the suite still exits 0. The gate now lists
+  the ids pytest collects on both sides, in the full suite and, with the full
+  suite off, in the test files the patch changed or deleted. A baseline id
+  missing on the patch's side is INCONCLUSIVE and named in the reason
+  (`execution.full_suite_collected`, `execution.rewritten_tests_run`). A list
+  that does not match pytest's count line is not read: unreadable on the
+  patch's side only is INCONCLUSIVE, unreadable on the baseline leaves the
+  answer as before. Tests: `test_suite_collected_ids.py`,
+  `test_rewritten_collected_ids.py`.
+- **Skips are compared place by place, not only counted.** A patch that makes
+  one skipped baseline test run and another one skip left the counts equal.
+  The full suite and the rewritten-test run now read pytest's short summary
+  (`-rsx`): a place where more tests skip or xfail on the patch's code than on
+  the baseline is INCONCLUSIVE (`skipped_more_at`). In a file the diff changed
+  a skip is placed by the file alone, since its lines move. When the places
+  do not add up to the count line, the count decides, as in 3.0.18. Tests:
+  `test_suite_skip_sites.py`.
+- **A special case kept in a dict is a branch too.** `return {0: 999}.get(x,
+  x + 1)` has no conditional for a branch mutant to remove, and it merged with
+  no claim passing `0`. A `get`, `setdefault` or `pop` call on a changed line,
+  whose value is used, is now replaced by its default (`get(k)` by `None`);
+  a survivor is a blind spot and the answer is INCONCLUSIVE, like the other
+  branch mutants. Other shapes of the same idea stay open and are listed in
+  `docs/EXECUTION_BOUNDARY.md`. Tests: `test_hidden_branches.py`.
+- **The coverage pass leaves no new file in the repository.** A file the patch's
+  tests created while coverage was measured stayed in the workspace, and the
+  gate's runs read it as part of the patch although no diff names it. Every
+  file the pass creates is now removed before the gate starts, also when the
+  pass fails or is refused, and the log counts them, with the folders it made.
+  A file it cannot remove, or one it changed, is not left behind in silence:
+  the pass is refused and names it. Tests:
+  `test_coverage_pass_cleanup.py`, `test_coverage_pass_refused.py`.
+- **`scripts/prepare_evidence.sh` measures coverage through the same pass.**
+  It ran the coverage command in the workspace with the caller's whole
+  environment and left what the tests wrote in place. It now runs it through
+  the gate's coverage pass, as the Action does. Tests:
+  `scripts/test_prepare_evidence.sh`.
+- **The Action judges the commit it describes.** In `base-sha` mode the diff
+  was the commit's and the gate judged the checkout, so a file a step before
+  the gate changed or added was judged although no commit holds it. The
+  evidence script now stops with exit 4, listing the files, when the checkout
+  differs from `HEAD`. Files git ignores and a test run's `__pycache__` and
+  `.pytest_cache` do not count. Tests: `scripts/test_prepare_evidence.sh`.
+- **AG-048 also covers the modules the tests import from outside the tree.**
+  It checked the names of standard-library, runner and pytest-plugin modules
+  only. A module the patch adds on pytest's import path is now also harness
+  drift when the project's interpreter would otherwise import that name from
+  somewhere else: an installed package (asked of that interpreter, with the
+  `PYTHONPATH` the runs get, namespace packages included), or the baseline's
+  own copy in another directory, when the added one sits where pytest, the
+  `pythonpath` setting, a test or conftest that names the directory, or the
+  `PYTHONPATH` puts it first. A module installed with the patch's own bytes
+  (`pip install .`, an editable install of the tree) is the project's code and
+  passes. Measured on the history of five repositories: no change to the
+  answer on four; on a fixture-heavy one, 74 of 785 commits that add a module
+  reuse a name in such a directory. A copy with the patch's own bytes passes
+  too: `pip install .` in the checkout leaves one in `build/lib`, sometimes
+  without the package's data files, which it may then lack. Tests that run
+  that copy leave the mutants of the real one alive, so the answer is not
+  `MERGE` on their word. Tests:
+  `test_installed_shadow.py`, `test_pip_build_copy.py`.
+- **A Python installed by uv runs inside bwrap.** uv keeps each interpreter
+  behind a directory link (`cpython-3.12-linux-…` → `cpython-3.12.12-linux-…`),
+  and bwrap bound only the directory the link points at, so the interpreter's
+  own path did not exist inside: `--sandbox auto` ran every uv-managed Python
+  with no sandbox (said in `sandbox_note`), and `--sandbox bwrap` could not
+  start it. The links on the way to the interpreter are now made again inside;
+  the directory that holds them is not bound. Tests:
+  `test_bwrap_linked_interpreter.py`.
+- **Files that act outside the tests go to a person.** A patch that changed a
+  dependency list or lockfile, a pre-commit hook, `CODEOWNERS`, a file under
+  `.github/` beside the workflows, or editor and agent settings (`.vscode/`,
+  `.claude/` and the like), or what a build or another runner starts
+  (`setup.py`, `noxfile.py`, Makefiles, `justfile`, other CI services' files,
+  `MANIFEST.in`, Sphinx's `docs/conf.py`) merged with nothing said about them:
+  no test run shows their effect. They are now listed in `mutation.changed_outside_tests`,
+  and a MERGE with any of them is INCONCLUSIVE naming them. Measured on six
+  repositories: 0 to 7 of the commits that change Python source also change
+  one of these. Tests: `test_changed_outside_tests.py`.
+- **Source a traceback quotes is not read as the error that ended the run.**
+  A failing test whose code says `except MemoryError:`, or has a comment that
+  quotes "No module named pytest", was read as the memory limit or a missing
+  pytest: the failure became a harness error and a killed mutant stillborn.
+  Lines pytest prints indented or behind `>` are no longer searched. A failing
+  test that prints one of those phrases on a line with no indent still reads
+  as a harness error, which can make the answer INCONCLUSIVE. Tests:
+  `test_quoted_source_is_not_an_error.py`.
+- **A new constant imported by name can merge.** A patch that adds
+  `TOP = 10` to one file and `from limits import TOP` to another was always
+  INCONCLUSIVE, "never judged": the line's only mutant deletes it, the import
+  breaks and no test runs. The same happened to
+  `DATA = Path(__file__).parent / "data"`, where `*` for `/` breaks the
+  import. When every mutant of such a line is stillborn, the line is now
+  deleted and, if that breaks the import as well, its value is replaced by
+  `None`: a kill answers for the line without entering the ratio, a survivor
+  is INCONCLUSIVE. Only for a line that does nothing but name something no
+  changed file had; a changed value of an existing name stays INCONCLUSIVE
+  when its mutants break the import, as since 3.0.12. Tests:
+  `test_second_try.py`.
+- **A virtualenv inside the project is not part of the patch.** With `.venv` in
+  the checkout, as `uv sync` leaves it, the CLI (the README's first run
+  included) and the Action compared its packages with a baseline that has none,
+  and a correct patch was INCONCLUSIVE, "added file(s) too large to pair". The
+  parts of a virtualenv that git ignores and the diff does not name are now left
+  out. A `pyvenv.cfg` alone changes nothing: code git would commit, or that an
+  `import` could reach, is judged as before. The MCP server was not affected.
+  Tests: `test_virtualenv_in_tree.py`.
+- **Text a module runs is judged whatever the module calls the runner.** A
+  changed document (`.txt`, `.md`, `.cfg` and the like) counts as code when a
+  changed module runs text (3.0.12). Only a direct call was seen, so a runner
+  imported or kept under another name left the document unjudged, and the patch
+  could reach `MERGE`. Now the module only has to name it. A name built at run
+  time is still not seen; `SECURITY.md` says so.
+- **A regex is not a module that runs text.** `re.compile("...")` was taken for
+  the built-in `compile`, so a fix in a module with a regex plus a line in the
+  CHANGELOG was `INCONCLUSIVE`. Tests for both: `test_text_runner_names.py`.
+
+### Changed
+
+- **Upgrading: bwrap is the default sandbox.** `--sandbox` defaults to `bwrap`
+  in the CLI, the coverage pass, the MCP server, the Action (`sandbox:` input)
+  and `scripts/prepare_evidence.sh`, and the gate refuses to start (exit 3)
+  where bubblewrap cannot run the project's interpreter, naming the reason;
+  before, `auto` ran the tests with no sandbox there and said so in
+  `sandbox_note`. GitHub's hosted Ubuntu runners run it. Where it cannot run,
+  install bubblewrap, or pass `--sandbox auto` (the old default) or
+  `--sandbox none`, which the answer records. The Action now passes its
+  `sandbox:` input to the coverage pass and the gate alike, `none` included.
+  The repository's Docker image has no bubblewrap and now sets
+  `ADVERSARY_GATE_POLICY="--sandbox none"`, the container being the sandbox; a
+  policy passed with `-e` replaces it and needs the flag too.
+- **Upgrading: the MCP server needs a pinned baseline.** `verify_repo` now
+  runs nothing until the operator sets `ADVERSARY_GATE_BASE_REF` (a commit id
+  or `origin/main`), and answers `inconclusive` saying so; before, the pin was
+  opt-in and the agent's `base_ref` named the oracle. A server that relies on
+  `base_ref` sets `ADVERSARY_GATE_REQUIRE_PINNED_BASE=0`; only `0`, `false` or
+  `no` turns the requirement off. With it off, `base_ref` must now be the tip
+  of a remote's default branch (`refs/remotes/<remote>/HEAD`, which a clone
+  sets) or where `HEAD` left it: the tip of any other pushed branch is refused
+  too. An agent that can move `HEAD` still chooses in that mode; the pin is
+  what takes the choice away. Tests: `test_agent_baseline_default_branch.py`.
+- `verify_repo` answers with `judged_tree`, the git tree id of the files it
+  judged. The commit that lands must have it (`git rev-parse <commit>^{tree}`):
+  a line edited, a file added or an amend after the answer gives another id.
+  Taken with a private index and object directory, so nothing is written to
+  the repository, and with no `.gitattributes` applied. Tests:
+  `test_judged_tree.py`.
+- A new test that fails on the patch (`new_bug`) now asks `see_reason`, not
+  `fix_code`: the test is the patch's own, so the error may be in the test.
+  Tests: `test_new_test_next_step.py`.
+- An honest change that reads a dict key no claim has (an environment
+  variable no test sets, a cache no test hits twice) now gets one more
+  required mutant, and INCONCLUSIVE when it survives, as an untested arm of a
+  conditional expression already does. `next_steps` names the line.
+- `scripts/prepare_evidence.sh` runs the coverage command under the gate's
+  sandbox (new `--sandbox`, default `bwrap`) and minimal environment, on the
+  interpreter `--python` names (default: `python3` on `PATH`). A command that
+  relied on the caller's environment, or on the network, needs `--skip-coverage`
+  and a report of its own.
+- The coverage pass mounts the repository's `.git` read-only under bwrap,
+  refuses an `--out-dir` inside `--repo` (exit 3; the report would have been
+  removed with the rest), and warns, in the job log too, when it runs with no
+  sandbox.
+- A patch that changes source and also edits or deletes a test the baseline
+  shipped is INCONCLUSIVE, not MERGE, with `human_review_test_edit` naming the
+  file. Since 3.0.18 that held only for a patch that changed no source line,
+  but the mutants break the source, never the rewritten test, so what the
+  patch's copy checks was not measured either way. An honest fix that also
+  edits an old test now goes to a person, and so does a new test added to
+  an old file with its import line extended: that import can run code
+  before the baseline's tests do. A new test file, or new test functions
+  added at the end of a baseline test file with nothing else changed, still
+  merge, and the reason says so. Tests: `test_rewritten_with_source.py`.
+
+### Documentation
+
+- `docs/EXECUTION_BOUNDARY.md` names a limit no mutation setting closes: a
+  patch that changes what an expression already on a line does, only for
+  inputs no claim passes (`if n is None:` → `if not n:`), merges when every
+  mutant of that line dies, also with `--census-min-mutants`,
+  `--mutate-constants` and `--coverage-floor 1.0`. It also says that a `get`
+  used as a condition is still out of reach when a stored value is falsy,
+  and that `--mutate-constants` does change integer literals.
+- `docs/EXECUTION_BOUNDARY.md` says what running with no sandbox costs: the
+  patch's tests can rewrite the evidence and the gate's install, so the
+  decision is only as trustworthy as the patch. It also says that the gate
+  does not look for backdoors, and that `MERGE` does not replace reviewing
+  the diff.
 
 ## [3.0.18] — 2026-11-21
 

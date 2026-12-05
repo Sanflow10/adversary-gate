@@ -128,20 +128,21 @@ inputs:
     required: false
   sandbox:
     description: >-
-      'auto' (default since 3.0.18), 'bwrap' or 'none'. bwrap wraps every run
+      'bwrap' (default since 4.0.0), 'auto' or 'none'. bwrap wraps every run
       in bubblewrap: no network, private PID and /tmp, read-only system, only
-      the repository writable. 'auto' uses it wherever bubblewrap can run the
-      project's interpreter and says in the answer when it could not; 'bwrap'
-      refuses to start without it rather than running unsandboxed; 'none'
+      the repository writable, and refuses to start where bubblewrap cannot run
+      the project's interpreter (GitHub's hosted Ubuntu runners can). 'auto'
+      uses it where it can and says in the answer when it could not; 'none'
       turns it off (tests that need the network). Not a substitute for a
       container or VM -- see docs/EXECUTION_BOUNDARY.md.
     required: false
-    default: 'auto'
+    default: 'bwrap'
   small-change:
     description: >-
       'fail' (default) or 'review'. A change too small to measure -- every
-      claim held, coverage met, all its mutants killed, but too few of them
-      for the strength floor -- is INCONCLUSIVE (exit 2).
+      claim held, coverage met, every changed line broken by a mutant and all
+      of them killed, but too few for the strength floor -- is INCONCLUSIVE
+      (exit 2).
       With 'review', that one case passes the step with a warning that a
       person must review the change, and review-required is 'true'; every
       other INCONCLUSIVE still fails. It never turns anything into a merge.
@@ -435,10 +436,13 @@ runs:
 
         # The patch's tests run here, before the gate, so under the gate's
         # boundary: the sandbox input, the minimal environment plus pass-env
-        # and env, no limit but wall clock, and one writable directory outside
-        # the repository -- not $OUT, which holds the baseline and the gate's
-        # own install. Until 3.0.7 this was a bare `bash -c` with the job's
-        # whole environment. `coverage` in the command is the project's
+        # and env, and no limit but wall clock. Under bwrap one directory
+        # outside the repository is writable -- not $OUT, which holds the
+        # baseline and the gate's own install -- and .git is read-only. With
+        # no sandbox (sandbox: none, or auto where bubblewrap cannot run) the
+        # tests can write anything the job can, $OUT included, and the pass
+        # says so in a warning. Until 3.0.7 this was a bare `bash -c` with the
+        # job's whole environment. `coverage` in the command is the project's
         # interpreter running coverage.py (the tools directory comes first on
         # PATH).
         PASS=(--repo "${GITHUB_WORKSPACE}" --out-dir "$OUT/coverage-pass"
@@ -453,9 +457,9 @@ runs:
         while IFS= read -r line; do
           if [ -n "$(trim "$line")" ]; then PASS+=(--env "$line"); fi
         done <<< "$AG_ENV"
-        if [ "$AG_SANDBOX" != "none" ]; then
-          PASS+=(--sandbox "$AG_SANDBOX")
-        fi
+        # Always passed, none included: the gate's default is bwrap, and the
+        # coverage pass and the gate must run under the same one.
+        PASS+=(--sandbox "$AG_SANDBOX")
         if [ "$AG_REQUIRE_NET" = "true" ]; then
           PASS+=(--require-network-isolation)
         fi
@@ -591,9 +595,7 @@ runs:
         if [ -n "$AG_FULL_SUITE_PATH" ]; then
           ARGS+=(--full-suite-path "$AG_FULL_SUITE_PATH")
         fi
-        if [ "$AG_SANDBOX" != "none" ]; then
-          ARGS+=(--sandbox "$AG_SANDBOX")
-        fi
+        ARGS+=(--sandbox "$AG_SANDBOX")
         if [ -n "$DIFF" ]; then
           ARGS+=(--diff "$DIFF")
         fi

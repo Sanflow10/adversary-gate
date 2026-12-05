@@ -1,5 +1,5 @@
-AdversaryGate v2.8.0 — demonstração ao vivo
-repositório: adversary-gate
+AdversaryGate v4.0.0 — demonstração ao vivo
+repositório: ag-310
 
   Três cenários. B e C são o mesmo patch: mesmo código, mesmos
   testes, mesma execução. A única diferença é que C trouxe evidência.
@@ -8,8 +8,8 @@ repositório: adversary-gate
   CENÁRIO A — patch quebra o teste
 ==========================================================================
   $ adversary-gate \
-      --baseline /tmp/ag-demo-nj0zbq6c/baseline
-      --patch /tmp/ag-demo-nj0zbq6c/patch_broken
+      --baseline /tmp/ag-demo-xu1_efe7/baseline
+      --patch /tmp/ag-demo-xu1_efe7/patch_broken
       --test-path test_sum.py
       --test-id test_ops
       --coverage-source untrusted
@@ -19,16 +19,16 @@ repositório: adversary-gate
     decision    : block
     outcome     : refuted
     coverage    : 1.0   (source=untrusted)
-    força suíte : 0.0   (limite inferior 0.0, medida=True)
+    força suíte : None   (limite inferior None, medida=True)
     suíte total : ran=True
-    tempo       : 6.4s
+    tempo       : 21.7s
 
 ==========================================================================
   CENÁRIO B — patch limpo, SEM evidência de cobertura
 ==========================================================================
   $ adversary-gate \
-      --baseline /tmp/ag-demo-nj0zbq6c/baseline
-      --patch /tmp/ag-demo-nj0zbq6c/patch_clean
+      --baseline /tmp/ag-demo-xu1_efe7/baseline
+      --patch /tmp/ag-demo-xu1_efe7/patch_clean
       --test-path test_sum.py
       --test-id test_ops
 
@@ -38,18 +38,18 @@ repositório: adversary-gate
     coverage    : None   (source=none)
     força suíte : 1.0   (limite inferior 0.7527, medida=True)
     suíte total : ran=True
-    tempo       : 8.7s
+    tempo       : 28.2s
 
 ==========================================================================
   CENÁRIO C — patch limpo, COM evidência de cobertura
 ==========================================================================
   $ adversary-gate \
-      --baseline /tmp/ag-demo-nj0zbq6c/baseline
-      --patch /tmp/ag-demo-nj0zbq6c/patch_clean
+      --baseline /tmp/ag-demo-xu1_efe7/baseline
+      --patch /tmp/ag-demo-xu1_efe7/patch_clean
       --test-path test_sum.py
       --test-id test_ops
-      --diff /tmp/ag-demo-nj0zbq6c/change.diff
-      --coverage-json /tmp/ag-demo-nj0zbq6c/coverage.json
+      --diff /tmp/ag-demo-xu1_efe7/change.diff
+      --coverage-json /tmp/ag-demo-xu1_efe7/coverage.json
 
     exit code   : 0
     decision    : merge
@@ -57,7 +57,7 @@ repositório: adversary-gate
     coverage    : 1.0   (source=computed)
     força suíte : 1.0   (limite inferior 0.7527, medida=True)
     suíte total : ran=True
-    tempo       : 9.0s
+    tempo       : 28.9s
 
 ==========================================================================
   ARTEFATO DE EVIDÊNCIA — cenário C (demo/out/evidence_c.json)
