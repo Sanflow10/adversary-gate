@@ -32,7 +32,7 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
 
 ---
 
-## [4.0.0] — 2026-12-04
+## [4.0.0] — 2026-12-05
 
 A security release: up to 3.0.18 the gate could answer `MERGE` to a patch it
 had not judged in full, in several of the cases below. Others are honest
