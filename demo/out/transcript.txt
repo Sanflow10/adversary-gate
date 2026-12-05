@@ -8,8 +8,8 @@ repositório: ag-310
   CENÁRIO A — patch quebra o teste
 ==========================================================================
   $ adversary-gate \
-      --baseline /tmp/ag-demo-mvmc0e0x/baseline
-      --patch /tmp/ag-demo-mvmc0e0x/patch_broken
+      --baseline /tmp/ag-demo-7rlec747/baseline
+      --patch /tmp/ag-demo-7rlec747/patch_broken
       --test-path test_sum.py
       --test-id test_ops
       --coverage-source untrusted
@@ -21,14 +21,14 @@ repositório: ag-310
     coverage    : 1.0   (source=untrusted)
     força suíte : None   (limite inferior None, medida=True)
     suíte total : ran=True
-    tempo       : 21.5s
+    tempo       : 21.4s
 
 ==========================================================================
   CENÁRIO B — patch limpo, SEM evidência de cobertura
 ==========================================================================
   $ adversary-gate \
-      --baseline /tmp/ag-demo-mvmc0e0x/baseline
-      --patch /tmp/ag-demo-mvmc0e0x/patch_clean
+      --baseline /tmp/ag-demo-7rlec747/baseline
+      --patch /tmp/ag-demo-7rlec747/patch_clean
       --test-path test_sum.py
       --test-id test_ops
 
@@ -38,18 +38,18 @@ repositório: ag-310
     coverage    : None   (source=none)
     força suíte : 1.0   (limite inferior 0.7527, medida=True)
     suíte total : ran=True
-    tempo       : 27.8s
+    tempo       : 28.0s
 
 ==========================================================================
   CENÁRIO C — patch limpo, COM evidência de cobertura
 ==========================================================================
   $ adversary-gate \
-      --baseline /tmp/ag-demo-mvmc0e0x/baseline
-      --patch /tmp/ag-demo-mvmc0e0x/patch_clean
+      --baseline /tmp/ag-demo-7rlec747/baseline
+      --patch /tmp/ag-demo-7rlec747/patch_clean
       --test-path test_sum.py
       --test-id test_ops
-      --diff /tmp/ag-demo-mvmc0e0x/change.diff
-      --coverage-json /tmp/ag-demo-mvmc0e0x/coverage.json
+      --diff /tmp/ag-demo-7rlec747/change.diff
+      --coverage-json /tmp/ag-demo-7rlec747/coverage.json
 
     exit code   : 0
     decision    : merge
@@ -57,7 +57,7 @@ repositório: ag-310
     coverage    : 1.0   (source=computed)
     força suíte : 1.0   (limite inferior 0.7527, medida=True)
     suíte total : ran=True
-    tempo       : 28.2s
+    tempo       : 28.3s
 
 ==========================================================================
   ARTEFATO DE EVIDÊNCIA — cenário C (demo/out/evidence_c.json)

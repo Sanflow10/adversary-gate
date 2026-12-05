@@ -121,7 +121,9 @@ def run_gate(args: list[str], cwd: Path) -> tuple[int, dict, float, Path | None]
     log = cwd / "evidence.jsonl"
     started = time.monotonic()
     proc = subprocess.run(
-        [sys.executable, str(CLI), *args, "--evidence-log", str(log)],
+        # The fixtures are this file's own code: where bubblewrap cannot run
+        # (macOS, some containers) the demo still runs, without it.
+        [sys.executable, str(CLI), *args, "--sandbox", "auto", "--evidence-log", str(log)],
         capture_output=True, text=True, env=env, cwd=str(cwd),
     )
     elapsed = time.monotonic() - started
@@ -129,6 +131,7 @@ def run_gate(args: list[str], cwd: Path) -> tuple[int, dict, float, Path | None]
         payload = json.loads(proc.stdout)
     except json.JSONDecodeError:
         payload = {"_error": proc.stdout + proc.stderr}
+        emit(payload["_error"])
     return proc.returncode, payload, elapsed, log if log.exists() else None
 
 

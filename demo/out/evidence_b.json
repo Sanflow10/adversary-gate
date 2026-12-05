@@ -1,6 +1,6 @@
 {
-  "record_id": "93f44f8ace4c41cfab8f28e4e414f51e",
-  "ts": "2026-12-05T00:52:53.355107+00:00",
+  "record_id": "6400062072ef416fae0c6d367e6ac70a",
+  "ts": "2026-12-05T02:28:05.480465+00:00",
   "kind": "decision",
   "decision": "inconclusive",
   "rounds_used": 4,
@@ -82,7 +82,7 @@
     },
     "reference_run": {
       "exit_code": 0,
-      "seconds": 1.626,
+      "seconds": 1.653,
       "hang_counts_as_kill": true
     },
     "reference_after": {
@@ -121,7 +121,7 @@
     "full_suite_memory_bytes": 4294967296,
     "android": false,
     "sandbox": "bwrap",
-    "sandbox_requested": "bwrap",
+    "sandbox_requested": "auto",
     "sandbox_note": null,
     "serial_sides": false,
     "env_passed": [],

@@ -9,6 +9,28 @@ packaged so it runs with one command:
 uvx adversary-gate-mcp
 ```
 
+In an MCP client's configuration, with the baseline it needs:
+
+```json
+{
+  "mcpServers": {
+    "adversary-gate": {
+      "command": "uvx",
+      "args": ["adversary-gate-mcp"],
+      "env": {
+        "ADVERSARY_GATE_BASE_REF": "origin/main"
+      }
+    }
+  }
+}
+```
+
+Where bubblewrap cannot run (macOS, some containers), add
+`"ADVERSARY_GATE_POLICY": "--sandbox none"` to `env`: the tests then run with
+the same network and files as you. If the tests import your project's
+dependencies, set `ADVERSARY_GATE_PYTHON` to the interpreter that has them, with
+pytest and coverage installed.
+
 It is the same server as `pip install "adversary-gate[mcp]"` followed by
 `adversary-gate-mcp`; this package ships no code of its own and pins
 `adversary-gate[mcp]` at its own version.
