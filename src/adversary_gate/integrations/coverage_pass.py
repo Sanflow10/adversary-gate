@@ -20,11 +20,12 @@ measured at all.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import os
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Set
 
 from adversary_gate.cli import _run_environment
 from adversary_gate.sandbox.runner import resolve_sandbox, run_test
@@ -70,14 +71,27 @@ def _rewritten(before: Dict[str, str], after: Dict[str, str]) -> List[str]:
     return sorted(rel for rel in changed + added if not _SCRATCH_DIRS.intersection(rel.split("/")))
 
 
-def _remove_written(repo: Path, before: Dict[str, str], after: Dict[str, str]) -> List[str]:
-    """Delete every file the pass created; return their paths."""
+def _folders(repo: Path) -> Set[str]:
+    # A test can ask whether a folder exists, and no commit holds an empty one.
+    found = set()
+    for top, dirs, _ in os.walk(repo):
+        dirs[:] = [d for d in dirs if d not in _WALK_SKIP]
+        found.update(str(Path(top, d)) for d in dirs)
+    return found
+
+
+def _remove_written(repo: Path, before: Dict[str, str], after: Dict[str, str],
+                    folders: Set[str]) -> List[str]:
+    """Delete every file the pass created, and every folder not in ``folders``; return the files."""
     # Until 3.1.0 any other new file stayed in place, and the gate's runs
     # read it as part of the patch although no diff names it. The gate
     # judges what the commit holds.
     written = sorted(rel for rel in after if rel not in before)
     for rel in written:
         (repo / rel).unlink()
+    for folder in sorted(_folders(repo) - folders, reverse=True):  # the inner ones first
+        with contextlib.suppress(OSError):  # a socket or a pipe left inside: no run reads those
+            os.rmdir(folder)
     return written
 
 
@@ -146,7 +160,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         # the read-only list.
         readonly.append(git_dir)
 
-    before = _snapshot(args.repo)
+    before, folders = _snapshot(args.repo), _folders(args.repo)
     try:
         run = run_test(args.repo, "", command=args.command, sandbox=sandbox,
                        python=args.python, env=env, timeout_seconds=args.timeout,
@@ -160,7 +174,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     sys.stdout.write(run.stdout)
     sys.stderr.write(run.stderr)
     after = _snapshot(args.repo)
-    written = _remove_written(args.repo, before, after)
+    written = _remove_written(args.repo, before, after, folders)
     if written:
         shown = ", ".join(written[:3]) + (f" (+{len(written) - 3} more)" if len(written) > 3 else "")
         print(f"adversary-gate: removed {len(written)} file(s) coverage-command wrote "
