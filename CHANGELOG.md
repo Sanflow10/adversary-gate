@@ -113,7 +113,9 @@ that fails without the fix.
   (`pip install .`, an editable install of the tree) is the project's code and
   passes. Measured on the history of five repositories: no change to the
   answer on four; on a fixture-heavy one, 74 of 785 commits that add a module
-  reuse a name in such a directory. Tests: `test_installed_shadow.py`.
+  reuse a name in such a directory. A copy with the patch's own bytes passes
+  too: `pip install .` in the checkout leaves one in `build/lib`. Tests:
+  `test_installed_shadow.py`, `test_pip_build_copy.py`.
 - **A Python installed by uv runs inside bwrap.** uv keeps each interpreter
   behind a directory link (`cpython-3.12-linux-…` → `cpython-3.12.12-linux-…`),
   and bwrap bound only the directory the link points at, so the interpreter's
