@@ -258,6 +258,34 @@ E3_EXIT=$?
 [ "$E3_EXIT" -eq 1 ] || { cat "$WORK/e3.gate.err" >&2; fail "golden-file patch: gate exited $E3_EXIT, expected 1 (block)"; }
 note "a file the coverage run writes is removed, so the gate blocks the broken price()"
 
+# ----------------------- 4.0.0: the workspace must be the commit it describes
+# A step before the gate rewrote a committed file: the diff was the commit's,
+# the gate judged the rewrite, and merged a commit whose own test fails. A new
+# file that git does not ignore is refused the same way; an ignored one is not.
+cd "$WORK/repo"
+for change in 'printf "def add(a, b):\n    return a + b\n" > calc.py' 'printf "x = 1\n" > extra.py' 'rm calc.py' \
+              'mkdir -p pkg/__pycache__x && printf "x = 1\n" > pkg/__pycache__x/a.py' 'git rm -q --cached calc.py'; do
+  git reset -q --hard && git clean -qfd
+  eval "$change"
+  bash "$PREPARE" --workspace "$WORK/repo" --base-sha "$BASE_SHA" --baseline-dir "$WORK/e4/baseline" \
+      --diff-file "$WORK/e4/change.diff" --skip-coverage >/dev/null 2>"$WORK/e4.err"
+  E4_EXIT=$?
+  [ "$E4_EXIT" -eq 4 ] || fail "a workspace changed by '$change' exited $E4_EXIT, expected 4"
+  grep -q "the workspace differs from HEAD" "$WORK/e4.err" || fail "no reason given for '$change'"
+done
+git reset -q --hard && git clean -qfd
+printf '*.log\n' > .git/info/exclude
+printf 'x\n' > build.log
+mkdir -p __pycache__ .pytest_cache/v sub/__pycache__
+printf 'x\n' > __pycache__/calc.cpython-312.pyc
+printf 'x\n' > .pytest_cache/v/state
+printf 'x\n' > sub/__pycache__/a.pyc
+bash "$PREPARE" --workspace "$WORK/repo" --base-sha "$BASE_SHA" --baseline-dir "$WORK/e4/baseline" \
+    --diff-file "$WORK/e4/change.diff" --skip-coverage >/dev/null 2>"$WORK/e4.err" \
+  || { cat "$WORK/e4.err" >&2; fail "a file git ignores was refused"; }
+rm -rf __pycache__ .pytest_cache sub
+note "a workspace that differs from HEAD is refused; an ignored file or a test run's cache is not"
+
 # --out-dir inside the workspace would have the report removed with the rest.
 cd "$WORK"
 PYTHONPATH="$REPO_ROOT/src" python3 -m adversary_gate.integrations.coverage_pass \

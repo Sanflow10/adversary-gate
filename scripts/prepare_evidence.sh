@@ -92,6 +92,23 @@ evidence artefact that no one actually measured."
 fi
 
 HEAD_SHA="$(git -C "$WORKSPACE" rev-parse HEAD)"
+
+# ------------------------------------------------------------ clean checkout
+# The gate judges the workspace and the diff describes the commit. A file a
+# step before this one changed or added (a build, an install that runs the
+# project's setup.py) was judged although no commit holds it, and the commit
+# that landed was not the one the tests passed on (4.0.0). Files git ignores
+# are not the commit's either way and stay out of this check, and so does
+# what a test run writes by itself: the gate's runs read bytecode from a cache
+# of their own, never from __pycache__, and skip .pytest_cache.
+STATUS="$(git --no-optional-locks -c core.fsmonitor=false -C "$WORKSPACE" status --porcelain=v1 \
+            --untracked-files=all --ignore-submodules=none)" \
+  || die "$EXIT_ENV" "git status failed in $WORKSPACE"
+DIRTY="$(printf '%s\n' "$STATUS" | grep -Ev '^\?\? "?(.*/)?(__pycache__|\.pytest_cache)/' || true)"
+if [ -n "$DIRTY" ]; then
+  printf '%s\n' "$DIRTY" | head -n 20 >&2
+  die "$EXIT_ENV" "the workspace differs from HEAD (above): the gate would judge files no commit holds. Commit them, add them to .gitignore, or run the gate before the step that writes them"
+fi
 if [ "$HEAD_SHA" = "$(git -C "$WORKSPACE" rev-parse "$BASE_SHA^{commit}")" ]; then
   echo "adversary-gate: warning: base-sha is HEAD; the diff will be empty" >&2
 fi
