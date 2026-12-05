@@ -23,8 +23,11 @@ Concretely, the report-worthy class includes:
 
 ## Supported versions
 
-Only the newest release gets fixes. 3.0.18, where the floating `v3` tag stays,
-has the wrong `MERGE`s that the CHANGELOG lists under 4.0.0.
+Only the newest release gets fixes. 3.0.19, where the floating `v3` tag
+moves, has the 4.0.0 fixes to the answers but the 3.0.18 defaults: with
+`--sandbox auto` the tests run with no sandbox where bubblewrap cannot run, and
+the MCP server lets the agent name the baseline unless the operator pins one.
+3.0.18 and earlier have the wrong `MERGE`s the CHANGELOG lists under 4.0.0.
 
 ## Scope
 

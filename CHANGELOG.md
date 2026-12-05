@@ -38,14 +38,29 @@ A security release: up to 3.0.18 the gate could answer `MERGE` to a patch it
 had not judged in full, in several of the cases below. Others are honest
 patches that got `INCONCLUSIVE` for no good reason.
 
-The floating `v3` tag stays at 3.0.18 and gets none of this: to have the fixes,
-a workflow on `@v3` moves to `@v4`.
-
 > **Before upgrading.** Two defaults changed, and either can stop a setup that
-> worked on 3.0.18, which is why this is 4.0.0 and not 3.1.0: the gate needs bubblewrap unless you pass another
-> `--sandbox`, and the MCP server needs `ADVERSARY_GATE_BASE_REF`. Both are
-> under "Changed". More patches go to a person too: a dependency list changed
-> with the code, an old test edited in the same patch as the source.
+> worked on 3.0.18, which is why this is 4.0.0 and not 3.1.0: the gate needs
+> bubblewrap unless you pass another `--sandbox`, and the MCP server needs
+> `ADVERSARY_GATE_BASE_REF`. Both are under "Changed". 3.0.19, where the
+> floating `v3` tag moves, has the fixes to the answers below with 3.0.18's two
+> defaults.
+
+**Keeping honest patches merging.** More of them go to a person now, each
+with the reason in the answer. What to do about each:
+
+- *A dependency list, lockfile, `CODEOWNERS`, workflow or editor setting
+  changed with the code* (`mutation.changed_outside_tests`): no test shows what
+  they do. Send them in a pull request of their own; the code is then judged
+  without them, and the other one goes to a person, as it should.
+- *A test the baseline had was edited in the same patch as the source*
+  (`human_review_test_edit`): put new tests in a new file, or add new test
+  functions at the end of the old one without changing what is there.
+- *A document changed with a module that runs text or starts a process*
+  (`mutation.foreign_changed_files` lists the documents): documents in a pull
+  request of their own.
+- *A change too small to measure*: see
+  [Small changes](docs/HOW_IT_DECIDES.md#small-changes-why-a-correct-one-line-fix-is-inconclusive);
+  in the Action, `small-change: review` sends it to a person instead of a red X.
 
 ### Fixed
 

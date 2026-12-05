@@ -336,10 +336,11 @@ above.
 
 > **Which ref?** `v4.0.0` is the newest release, and the Release workflow that
 > publishes it also moves the floating `v4` tag, which follows every 4.x
-> release. **`@v3` stays at 3.0.18 and gets no more fixes:** that version can
-> answer `MERGE` to patches 4.0.0 does not. Moving from `@v3` to `@v4` needs
-> bubblewrap on the runner, or `sandbox: none`; GitHub's hosted Ubuntu runners
-> have it. `@main` follows `main` and picks up whatever lands
+> release. `@v3` moves to 3.0.19: the fixes to the answers, with the old
+> defaults (`sandbox: auto`, the MCP baseline pin optional), and no fixes after
+> that. Moving from `@v3` to `@v4` needs bubblewrap on the runner, or
+> `sandbox: none`; GitHub's hosted Ubuntu runners have it. The
+> [CHANGELOG](CHANGELOG.md) says how to keep honest patches merging. `@main` follows `main` and picks up whatever lands
 > next. For
 > anything that matters, pin the full commit SHA instead
 > (`uses: Sanflow10/adversary-gate@<full-sha>`), which cannot be moved under
