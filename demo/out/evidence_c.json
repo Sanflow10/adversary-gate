@@ -1,6 +1,6 @@
 {
-  "record_id": "ecf1d0bf31b84ababa5efed14d842968",
-  "ts": "2026-10-04T16:06:52.551624+00:00",
+  "record_id": "b044c0611afe477392cf84c67f072f34",
+  "ts": "2026-12-05T00:53:21.509865+00:00",
   "kind": "decision",
   "decision": "merge",
   "rounds_used": 4,
@@ -21,6 +21,7 @@
     "ratio": 1.0,
     "changed_lines": 5,
     "covered_lines": 5,
+    "documents_excluded": [],
     "test_lines_excluded": 0,
     "test_files_excluded": [],
     "diff_sha256": "584281a50da44155517f2cb1414c539c7b7af66898f67b3acbc64892586cf9fe",
@@ -44,36 +45,67 @@
         "file": "calc.py",
         "line": 2,
         "replaces": "-",
+        "kind": "operator",
         "result": "killed"
       },
       {
         "file": "calc.py",
         "line": 6,
         "replaces": "+",
+        "kind": "operator",
         "result": "killed"
       },
       {
         "file": "calc.py",
         "line": 10,
         "replaces": "/",
+        "kind": "operator",
         "result": "killed"
       },
       {
         "file": "calc.py",
         "line": 14,
         "replaces": "*",
+        "kind": "operator",
         "result": "killed"
       },
       {
         "file": "calc.py",
         "line": 18,
         "replaces": "*",
+        "kind": "operator",
         "result": "killed"
       }
     ],
     "survivors": [],
     "mutants_counted": 5,
     "stillborn": 0,
+    "census": {
+      "exact": false,
+      "sites": 5,
+      "minimum": 0,
+      "why_not": "off (--census-min-mutants 0)"
+    },
+    "reference_run": {
+      "exit_code": 0,
+      "seconds": 1.666,
+      "hang_counts_as_kill": true
+    },
+    "reference_after": {
+      "exit_code": 0
+    },
+    "stillborn_lines": [],
+    "source_sensitive_claims": false,
+    "canary": {
+      "files": [
+        "calc.py"
+      ],
+      "exit_code": 0
+    },
+    "added_files": {},
+    "mutants_needed": 5,
+    "unmutated_lines": [],
+    "blind_spots": [],
     "mutants_killed": 5,
     "score": 1.0,
     "confidence": 0.8,
@@ -86,16 +118,69 @@
   "full_suite_exit_codes": null,
   "full_suite_oracle": null,
   "execution": {
-    "python": "python",
+    "python": "python3",
     "timeout_seconds": 30,
     "cpu_seconds": 10,
     "memory_bytes": 536870912,
-    "sandbox": "none",
+    "full_suite_timeout_seconds": 900,
+    "full_suite_cpu_seconds": null,
+    "full_suite_memory_bytes": 4294967296,
+    "android": false,
+    "sandbox": "bwrap",
+    "sandbox_requested": "bwrap",
+    "sandbox_note": null,
+    "serial_sides": false,
     "env_passed": [],
     "env_passed_missing": [],
     "env_set": [],
     "test_support": [],
-    "triage": null
+    "triage": null,
+    "full_suite_alongside": true,
+    "mutation_workers": 1,
+    "claims_rewrote": [],
+    "full_suite_collected": {
+      "baseline": 1,
+      "patch": 1,
+      "not_collected_on_patch": []
+    }
   },
-  "discovery": null
+  "discovery": null,
+  "coverage_floor": 0.8,
+  "gate_version": "3.1.0",
+  "policy": {
+    "test_support": [],
+    "triage": "none",
+    "triage_endpoint": null,
+    "triage_model": null,
+    "triage_threshold": null,
+    "discover_claims": false,
+    "max_claims": 10,
+    "bug_kind": "deterministic",
+    "aggression": "normal",
+    "max_rounds": 4,
+    "coverage_source": "auto",
+    "coverage_floor": 0.8,
+    "suite_strength_floor": 0.75,
+    "strength_confidence": 0.8,
+    "serial_sides": false,
+    "mutation_workers": 1,
+    "mutation_max": 60,
+    "census_min_mutants": 0,
+    "mutate_constants": false,
+    "full_suite_path": ".",
+    "full_suite_timeout": 900,
+    "full_suite_cpu_seconds": null,
+    "full_suite_memory": 4294967296,
+    "test_command": null,
+    "full_suite_command": null,
+    "sandbox": "bwrap",
+    "python": null,
+    "timeout": 30,
+    "cpu_seconds": 10,
+    "memory": 536870912,
+    "pass_env": [],
+    "env": [],
+    "require_network_isolation": false
+  },
+  "policy_sha256": "80fe6aedea00eb108e8cf92a75e5bc0a0c3b4e00bdca9190ea64bca84a48f416"
 }

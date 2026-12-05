@@ -334,7 +334,7 @@ the one your `setup-python` step put there — or on the interpreter you name wi
 `timeout`, `cpu-seconds`, `memory`, `pass-env` and `env` are the CLI flags
 above.
 
-> **Which ref?** `v3.0.18` is the newest release, and the Release workflow that
+> **Which ref?** `v3.1.0` is the newest release, and the Release workflow that
 > publishes it also moves the floating `v3` tag, which follows every 3.x
 > release. Versions before 3.0.4 are unsupported. `@main` follows `main` and picks up whatever lands
 > next. For
@@ -405,7 +405,7 @@ unsupported: each lacks fail-open fixes (a patch reaching `MERGE` it should
 not) that came after it. To pin the version:
 
 ```bash
-pip install adversary-gate==3.0.18
+pip install adversary-gate==3.1.0
 ```
 
 The same build is attached to the GitHub Release, at a plain public URL — no
@@ -413,7 +413,7 @@ PyPI, no GitHub login:
 
 ```bash
 # The tag carries the "v", the filename does not.
-pip install https://github.com/Sanflow10/adversary-gate/releases/download/v3.0.18/adversary_gate-3.0.18-py3-none-any.whl
+pip install https://github.com/Sanflow10/adversary-gate/releases/download/v3.1.0/adversary_gate-3.1.0-py3-none-any.whl
 ```
 
 Or follow `main` instead of a release:

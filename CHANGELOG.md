@@ -32,7 +32,17 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
 
 ---
 
-## [Unreleased]
+## [3.1.0] — 2026-12-04
+
+A security release: up to 3.0.18 the gate could answer `MERGE` to a patch it
+had not judged in full, in several of the cases below. Others are honest
+patches that got `INCONCLUSIVE` for no good reason.
+
+> **Before upgrading.** Two defaults changed, and either can stop a setup that
+> worked on 3.0.18: the gate needs bubblewrap unless you pass another
+> `--sandbox`, and the MCP server needs `ADVERSARY_GATE_BASE_REF`. Both are
+> under "Changed". More patches go to a person too: a dependency list changed
+> with the code, an old test edited in the same patch as the source.
 
 ### Fixed
 
