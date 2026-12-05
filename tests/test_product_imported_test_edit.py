@@ -86,6 +86,10 @@ class TestAnEditedTestTheProductImports(unittest.TestCase):
         code, payload = _gate(IMPORTS, FIXED, OLD)
         self.assertEqual(code, EXIT_MERGE, payload["reason"])
         self.assertNotIn("rewritten_tests_unmeasured", payload["mutation"])
+        # The new test fails on the baseline's code: run there from the
+        # patch's file, it proves the fix (4.0.0 found no such test: exit 4).
+        bulk = next(c for c in payload["claims"] if c["test_id"] == "test_bulk")
+        self.assertEqual(bulk["classification"], "fixed", bulk["reason"])
 
 
 if __name__ == "__main__":

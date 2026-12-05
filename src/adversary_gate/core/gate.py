@@ -813,7 +813,12 @@ class Gate:
         with tempfile.TemporaryDirectory(prefix="adversary-f2p-") as scratch:
             tree = Path(scratch) / "tree"
             shutil.copytree(baseline_dir, tree, symlinks=True, ignore=_COPY_IGNORE)
-            for rel, source in self._baseline_tests(patch_dir, scans).items():
+            tests = dict(self._baseline_tests(patch_dir, scans))
+            # The claim's own file too when the product imports it and it is
+            # judged as source: the new test was not in the tree, every run
+            # exited 4 and the fix was never proven (4.0.1, sympy's layout).
+            tests.setdefault(claim.test_path, Path(patch_dir) / claim.test_path)
+            for rel, source in tests.items():
                 target = tree / rel
                 if target.is_symlink() or target.is_dir():
                     continue
