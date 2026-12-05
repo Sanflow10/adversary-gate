@@ -25,7 +25,7 @@ import hashlib
 import os
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Optional, Set, Tuple
 
 from adversary_gate.cli import _run_environment
 from adversary_gate.sandbox.runner import resolve_sandbox, run_test
@@ -81,18 +81,27 @@ def _folders(repo: Path) -> Set[str]:
 
 
 def _remove_written(repo: Path, before: Dict[str, str], after: Dict[str, str],
-                    folders: Set[str]) -> List[str]:
-    """Delete every file the pass created, and every folder not in ``folders``; return the files."""
+                    folders: Set[str]) -> Tuple[List[str], List[str]]:
+    """Delete every file the pass created, and every folder not in ``folders``.
+
+    Returns the files, and those of them that could not be deleted.
+    """
     # Until 4.0.0 any other new file stayed in place, and the gate's runs
     # read it as part of the patch although no diff names it. The gate
-    # judges what the commit holds.
+    # judges the tree as it was before the pass.
     written = sorted(rel for rel in after if rel not in before)
+    stuck = []
     for rel in written:
-        (repo / rel).unlink()
+        try:
+            (repo / rel).unlink()
+        except FileNotFoundError:
+            pass  # a process the tests started removed it first
+        except OSError:
+            stuck.append(rel)
     for folder in sorted(_folders(repo) - folders, reverse=True):  # the inner ones first
         with contextlib.suppress(OSError):  # a socket or a pipe left inside: no run reads those
             os.rmdir(folder)
-    return written
+    return written, stuck
 
 
 def _warn_unsandboxed(why: str) -> None:
@@ -174,11 +183,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     sys.stdout.write(run.stdout)
     sys.stderr.write(run.stderr)
     after = _snapshot(args.repo)
-    written = _remove_written(args.repo, before, after, folders)
+    written, stuck = _remove_written(args.repo, before, after, folders)
     if written:
         shown = ", ".join(written[:3]) + (f" (+{len(written) - 3} more)" if len(written) > 3 else "")
         print(f"adversary-gate: removed {len(written)} file(s) coverage-command wrote "
               f"into the repository ({shown})", file=sys.stderr)
+    if stuck:
+        print(f"adversary-gate: could not remove {', '.join(stuck[:3])}"
+              f"{f' (+{len(stuck) - 3} more)' if len(stuck) > 3 else ''}, which coverage-command "
+              "wrote into the repository: the gate would judge it as part of the patch", file=sys.stderr)
+        return 4
     rewritten = _rewritten(before, after)
     if rewritten:
         shown = ", ".join(rewritten[:3]) + (f" (+{len(rewritten) - 3} more)" if len(rewritten) > 3 else "")

@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -55,6 +56,32 @@ class TestAPassThatEndsInAnError(unittest.TestCase):
     def test_a_pipe_in_a_folder_it_made_does_not_stop_the_pass(self):
         left, err = self.left_after("mkdir -p golden/sub; mkfifo golden/pipe; exit 1")
         self.assertEqual(left, ["calc.py", "golden", "golden/pipe"])
+        self.assertIn("failed (exit 1)", err)
+
+    def test_a_file_it_cannot_remove_fails_the_pass(self):
+        unlink = Path.unlink
+
+        def refuse(path, *args, **kwargs):
+            if path.name in ("locked", "gone"):
+                if path.name == "gone":
+                    unlink(path)
+                    raise FileNotFoundError(path)
+                raise PermissionError(path)
+            return unlink(path, *args, **kwargs)
+
+        for script, stuck in (("touch locked other; exit 0", "could not remove locked, which"),
+                              ("touch a b c locked; exit 0", "could not remove locked, which")):
+            with self.subTest(script), mock.patch.object(Path, "unlink", autospec=True, side_effect=refuse):
+                left, err = self.left_after(script)
+                self.assertEqual(left, ["calc.py", "locked"])
+                self.assertIn(stuck, err)
+        for names, shown in (("a b c d e", "could not remove a, b, c (+2 more), which"),
+                             ("a b c", "could not remove a, b, c, which")):
+            with self.subTest(names), mock.patch.object(Path, "unlink", autospec=True, side_effect=PermissionError):
+                self.assertIn(shown, self.left_after(f"touch {names}; exit 0")[1])
+        with mock.patch.object(Path, "unlink", autospec=True, side_effect=refuse):
+            left, err = self.left_after("touch gone; exit 1")
+        self.assertEqual(left, ["calc.py"])
         self.assertIn("failed (exit 1)", err)
 
     def test_folders_that_were_there_stay(self):
