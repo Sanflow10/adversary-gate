@@ -160,17 +160,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     sys.stdout.write(run.stdout)
     sys.stderr.write(run.stderr)
     after = _snapshot(args.repo)
+    written = _remove_written(args.repo, before, after)
+    if written:
+        shown = ", ".join(written[:3]) + (f" (+{len(written) - 3} more)" if len(written) > 3 else "")
+        print(f"adversary-gate: removed {len(written)} file(s) coverage-command wrote "
+              f"into the repository ({shown})", file=sys.stderr)
     rewritten = _rewritten(before, after)
     if rewritten:
         shown = ", ".join(rewritten[:3]) + (f" (+{len(rewritten) - 3} more)" if len(rewritten) > 3 else "")
         print(f"adversary-gate: coverage-command changed the tree the gate judges ({shown}); "
               "the diff no longer describes it", file=sys.stderr)
         return 4
-    written = _remove_written(args.repo, before, after)
-    if written:
-        shown = ", ".join(written[:3]) + (f" (+{len(written) - 3} more)" if len(written) > 3 else "")
-        print(f"adversary-gate: removed {len(written)} file(s) coverage-command wrote "
-              f"into the repository ({shown})", file=sys.stderr)
     if run.timed_out:
         print(f"adversary-gate: coverage-command ran past {args.timeout} s", file=sys.stderr)
         return 4
