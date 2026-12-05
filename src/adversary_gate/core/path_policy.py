@@ -189,6 +189,11 @@ RUN_ELSEWHERE = (
     "Pipfile", "*.lock",
     ".github/*", ".vscode/*", ".claude/*", ".cursor/*", ".idea/*", ".devcontainer/*",
     ".envrc", ".gitmodules", ".gitattributes",
+    # What a build, an install or another runner starts, and the suite does
+    # not: a command added to noxfile.py beside a covered fix merged (4.0.0).
+    "setup.py", "noxfile.py", "MANIFEST.in", "docs/conf.py",
+    "Makefile", "*/Makefile", "GNUmakefile", "*.mk", "justfile", "Justfile", "Taskfile.y*ml",
+    ".gitlab-ci.yml", "Jenkinsfile", "azure-pipelines.yml", ".circleci/*", ".readthedocs.y*ml",
 )
 
 
