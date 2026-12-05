@@ -1113,13 +1113,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--sandbox",
-        default="bwrap",
+        default="auto",
         choices=["auto", "none", "bwrap"],
         help="wrap every test run in bubblewrap: no network, private PID and "
-        "/tmp, read-only system, read-write only the repository. 'bwrap' (the "
-        "default since 4.0.0) refuses to start where bwrap cannot run the "
-        "interpreter; 'auto' uses it where it can and says in the answer when "
-        "it could not; 'none' turns it off. Defence in depth, not a substitute "
+        "/tmp, read-only system, read-write only the repository. 'auto' (the "
+        "3.x default) uses it where it can and says in the answer when it could "
+        "not; 'bwrap' (the default from 4.0.0) refuses to start where bwrap "
+        "cannot run the interpreter; 'none' turns it off. Defence in depth, not a substitute "
         "for running the whole gate inside a container or VM. "
         "When you use it, --require-network-isolation becomes truthful: the "
         "network really is gone, so ADVERSARY_NETWORK_ISOLATED=1 is no longer "

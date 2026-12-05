@@ -135,7 +135,7 @@ class TestAPinIsTheOperators(unittest.TestCase):
         self.assertEqual(result["baseline_sha"], head)
         self.assertEqual(result["baseline_chosen_by"], "operator")
         self.assertTrue(result["baseline_pin"].startswith("ref name, remote-tracking only"))
-        self.assertIs(result["baseline_pin_required"], True)
+        self.assertIs(result["baseline_pin_required"], False)
         self.assertEqual(policy["baseline_pin"], result["baseline_pin"])
 
     def test_an_older_pushed_commit_is_not_the_agents_baseline(self):

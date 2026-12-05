@@ -123,7 +123,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--tools-bin", type=Path, default=None)
     parser.add_argument("--readonly", action="append", type=Path, default=[])
     parser.add_argument("--python", default=None)
-    parser.add_argument("--sandbox", default="bwrap")  # the gate's own default
+    parser.add_argument("--sandbox", default="auto")  # the gate's own default
     parser.add_argument("--pass-env", action="append", default=[])
     parser.add_argument("--env", action="append", default=[])
     parser.add_argument("--set", action="append", default=[], metavar="NAME=VALUE",

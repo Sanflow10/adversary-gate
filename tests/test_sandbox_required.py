@@ -19,7 +19,7 @@ from adversary_gate.integrations import coverage_pass, mcp_server  # noqa: E402
 from adversary_gate.sandbox import runner  # noqa: E402
 
 WHY = "bwrap is not on PATH"
-REFUSED = (f"--sandbox bwrap (the default) cannot run here: {WHY}; install bubblewrap (apt install "
+REFUSED = (f"--sandbox bwrap cannot run here: {WHY}; install bubblewrap (apt install "
            "bubblewrap), or pass --sandbox none to run the tests unsandboxed, which the answer then records")
 
 
@@ -32,7 +32,7 @@ class _NoBwrap(unittest.TestCase):
         runner._AUTO.clear()
 
 
-class TestTheDefaultRefuses(_NoBwrap):
+class TestBwrapRefuses(_NoBwrap):
     def test_resolve(self):
         with self.assertRaises(ValueError) as refused:
             runner.resolve_sandbox("bwrap", sys.executable)
@@ -50,7 +50,7 @@ class TestTheDefaultRefuses(_NoBwrap):
             with mock.patch.object(runner, "run_test") as never, contextlib.redirect_stderr(err), \
                     contextlib.redirect_stdout(io.StringIO()):
                 code = main(["--baseline", str(root / "baseline"), "--patch", str(root / "patch"),
-                             "--claim", "test_a.py::test_a", "--python", sys.executable])
+                             "--claim", "test_a.py::test_a", "--python", sys.executable, "--sandbox", "bwrap"])
         never.assert_not_called()
         self.assertEqual(code, EXIT_USAGE)
         self.assertIn(REFUSED, err.getvalue())
@@ -62,7 +62,8 @@ class TestTheDefaultRefuses(_NoBwrap):
             err = io.StringIO()
             with mock.patch.object(coverage_pass, "run_test") as never, contextlib.redirect_stderr(err):
                 code = coverage_pass.main(["--repo", str(root / "repo"), "--out-dir", str(root / "out"),
-                                           "--command", "true", "--python", sys.executable])
+                                           "--command", "true", "--python", sys.executable,
+                                           "--sandbox", "bwrap"])
         never.assert_not_called()
         self.assertEqual(code, 3)
         self.assertIn(REFUSED, err.getvalue())
@@ -79,7 +80,7 @@ class TestWhereBwrapIsThere(unittest.TestCase):
             with self.assertRaises(ValueError) as refused:
                 runner.resolve_sandbox("bwrap", "/tmp/x/python")
         self.assertEqual(str(refused.exception), (
-            f"--sandbox bwrap (the default) cannot run here: {hidden}; pass --sandbox none to run the "
+            f"--sandbox bwrap cannot run here: {hidden}; pass --sandbox none to run the "
             "tests unsandboxed, which the answer then records"))
 
     @unittest.skipUnless(runner.bwrap_available(), "bwrap not installed")
@@ -96,11 +97,11 @@ class TestWhereBwrapIsThere(unittest.TestCase):
 
 class TestTheActionPassesItsInputAlways(unittest.TestCase):
     def test_none_reaches_the_pass_and_the_gate(self):
-        # The gate's default is bwrap: an input left out would judge under another sandbox.
+        # An input left out would judge under another sandbox than the one asked for.
         text = (ROOT / "action.yml").read_text()
         self.assertNotIn('if [ "$AG_SANDBOX" != "none" ]', text)
         self.assertEqual(len(re.findall(r'(PASS|ARGS)\+=\(--sandbox "\$AG_SANDBOX"\)', text)), 2)
-        self.assertRegex(text, r"sandbox:\n(.*\n)*?    default: 'bwrap'")
+        self.assertRegex(text, r"sandbox:\n(.*\n)*?    default: 'auto'")
 
 
 class TestTheImageCanJudge(unittest.TestCase):

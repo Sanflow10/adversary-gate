@@ -136,15 +136,19 @@ class TestTheCoveragePassAndASymlinkedGit(_Dir):
 
 
 class TestDefaults(unittest.TestCase):
-    def test_evidence_is_prepared_under_bwrap_unless_asked(self):
-        self.assertEqual(inspect.signature(gitevidence.prepare).parameters["sandbox"].default, "bwrap")
+    def test_evidence_is_prepared_under_auto_unless_asked(self):
+        self.assertEqual(inspect.signature(gitevidence.prepare).parameters["sandbox"].default, "auto")
 
-    def test_the_policy_says_nothing_runs_without_a_pin(self):
-        with mock.patch.dict(os.environ, {}, clear=False):
-            for name in ("ADVERSARY_GATE_BASE_REF", "ADVERSARY_GATE_REQUIRE_PINNED_BASE", "ADVERSARY_GATE_POLICY"):
+    def test_the_policy_says_nothing_runs_without_a_pin_when_one_is_required(self):
+        with mock.patch.dict(os.environ, {"ADVERSARY_GATE_REQUIRE_PINNED_BASE": "1"}, clear=False):
+            for name in ("ADVERSARY_GATE_BASE_REF", "ADVERSARY_GATE_POLICY"):
                 os.environ.pop(name, None)
             baseline = mcp_server.gate_policy()["baseline"]
         self.assertTrue(baseline.startswith("not pinned: verify_repo runs nothing until"), baseline)
+        with mock.patch.dict(os.environ, {}, clear=False):
+            for name in ("ADVERSARY_GATE_BASE_REF", "ADVERSARY_GATE_REQUIRE_PINNED_BASE", "ADVERSARY_GATE_POLICY"):
+                os.environ.pop(name, None)
+            self.assertEqual(mcp_server.gate_policy()["baseline"], "chosen by the agent (not pinned)")
 
     def test_the_policy_names_the_pin(self):
         with mock.patch.dict(os.environ, {"ADVERSARY_GATE_BASE_REF": "origin/main"}):

@@ -59,19 +59,18 @@ class _Repo(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("git"), "needs git")
-class TestThePinIsRequiredByDefault(_Repo):
+class TestThePinWhenRequired(_Repo):
     def test_nothing_runs_without_one(self):
-        for value in (None, "", "1", "yes", "off-by-typo"):
+        for value in ("1", "yes", "true"):
             with self.subTest(value=value):
-                if value is not None:
-                    os.environ["ADVERSARY_GATE_REQUIRE_PINNED_BASE"] = value
+                os.environ["ADVERSARY_GATE_REQUIRE_PINNED_BASE"] = value
                 result, reached = self._verify(base_ref="origin/main")
                 self.assertIsNone(reached)
                 self.assertEqual(result["decision"], "inconclusive")
                 self.assertIs(result["mergeable"], False)
                 self.assertTrue(result["reason"].startswith("no baseline is pinned"), result["reason"])
                 self.assertEqual(result["next_steps"][0]["action"], "see_reason")
-                self.assertIn("ADVERSARY_GATE_REQUIRE_PINNED_BASE=0", result["next_steps"][0]["why"])
+                self.assertIn("ADVERSARY_GATE_REQUIRE_PINNED_BASE=1", result["next_steps"][0]["why"])
                 policy = mcp_server.gate_policy()
                 self.assertTrue(policy["baseline_pin_required"])
                 self.assertNotIn("base_ref", policy["agent_controls"])
@@ -82,9 +81,15 @@ class TestThePinIsRequiredByDefault(_Repo):
         _, reached = self._verify()
         self.assertEqual(reached, self.c2)
 
-    def test_turned_off_the_policy_says_the_agent_chooses(self):
-        os.environ["ADVERSARY_GATE_REQUIRE_PINNED_BASE"] = "0"
-        self.assertEqual(mcp_server.gate_policy()["baseline"], "chosen by the agent (not pinned)")
+    def test_not_required_the_agent_chooses(self):
+        for value in (None, "", "0", "off-by-typo"):
+            with self.subTest(value=value):
+                os.environ.pop("ADVERSARY_GATE_REQUIRE_PINNED_BASE", None)
+                if value is not None:
+                    os.environ["ADVERSARY_GATE_REQUIRE_PINNED_BASE"] = value
+                self.assertEqual(mcp_server.gate_policy()["baseline"], "chosen by the agent (not pinned)")
+                _, reached = self._verify(base_ref="origin/main")
+                self.assertEqual(reached, self.c2)
 
 
 @unittest.skipUnless(shutil.which("git"), "needs git")

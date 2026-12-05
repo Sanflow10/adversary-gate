@@ -32,6 +32,22 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
 
 ---
 
+## [3.0.19] — 2026-12-05
+
+The last 3.x release, for workflows on `@v3` and anyone who cannot take 4.0.0's
+new defaults yet. It holds everything listed under 4.0.0 below, the fixes to
+wrong answers included, except two defaults, which stay as they were in 3.0.18:
+
+- `--sandbox` defaults to `auto` in the CLI, the coverage pass, the MCP server,
+  the Action's `sandbox:` input and `scripts/prepare_evidence.sh`: bubblewrap
+  where it can run, no sandbox where it cannot, said in `sandbox_note`.
+  `--sandbox bwrap` requires it.
+- The MCP server runs without a pinned baseline: the agent's `base_ref` names
+  it, limited as under 4.0.0 to a remote's default branch or where `HEAD` left
+  it. `ADVERSARY_GATE_REQUIRE_PINNED_BASE=1` makes the pin mandatory.
+
+No 3.x release follows; fixes go to 4.x.
+
 ## [4.0.0] — 2026-12-05
 
 A security release: up to 3.0.18 the gate could answer `MERGE` to a patch it

@@ -27,11 +27,11 @@ environment the operator sets in the agent's MCP configuration:
   A pin is a commit id or a remote-tracking ref: a local branch, a tag or
   ``HEAD`` moves when the agent commits or tags, so it is refused unless
   ``ADVERSARY_GATE_ALLOW_LOCAL_PIN=1`` (3.0.18);
-* ``ADVERSARY_GATE_REQUIRE_PINNED_BASE`` the pin is mandatory by default
-  (4.0.0): with no ``ADVERSARY_GATE_BASE_REF``, ``verify_repo`` answers
-  ``inconclusive`` without running anything, instead of letting the agent pick
-  its own oracle. ``0`` turns that off, for a server that relies on
-  ``base_ref``; an agent that can move ``HEAD`` then still picks;
+* ``ADVERSARY_GATE_REQUIRE_PINNED_BASE`` ``1`` makes the pin mandatory: with
+  no ``ADVERSARY_GATE_BASE_REF``, ``verify_repo`` answers ``inconclusive``
+  without running anything, instead of letting the agent pick its own oracle.
+  Unset in 3.x, where the agent's ``base_ref`` is used when nothing is pinned;
+  4.0.0 makes the pin mandatory. An agent that can move ``HEAD`` still picks;
 * ``ADVERSARY_GATE_PYTHON``   the interpreter. Its site-packages are harness
   too -- a plugin installed there runs inside pytest -- so it must be one the
   agent cannot write to.
@@ -94,7 +94,7 @@ def _boundary(policy: List[str]) -> Dict[str, Any]:
     run them outside what the operator asked for.
     """
     # The gate's own default, so the coverage pass and the gate agree (3.0.18).
-    sandbox: Optional[str] = "bwrap"
+    sandbox: Optional[str] = "auto"
     for i, arg in enumerate(policy):
         if arg == "--sandbox" and i + 1 < len(policy):
             sandbox = policy[i + 1]
@@ -198,8 +198,8 @@ def verify_repo(
     tests that executed a changed line. ``pytest_args`` are test paths or node
     ids the coverage run collects (default: the whole suite); options such as
     ``-k`` are refused. ``base_ref`` is used only when the operator did not pin
-    ADVERSARY_GATE_BASE_REF and turned the requirement off
-    (ADVERSARY_GATE_REQUIRE_PINNED_BASE=0); it must then be a remote's default
+    ADVERSARY_GATE_BASE_REF, and the requirement is not on
+    (ADVERSARY_GATE_REQUIRE_PINNED_BASE=1); it must be a remote's default
     branch or where HEAD left it.
 
     ``judged_tree`` is the git tree id of the files judged: the commit that
@@ -230,8 +230,8 @@ def verify_repo(
                     "claims": [], "baseline_chosen_by": None,
                     "next_steps": [{"action": "see_reason",
                                     "why": "the operator sets ADVERSARY_GATE_BASE_REF (origin/main, or a "
-                                           "commit id) in the server's environment; "
-                                           "ADVERSARY_GATE_REQUIRE_PINNED_BASE=0 lets base_ref choose"}]}
+                                           "commit id) in the server's environment; without "
+                                           "ADVERSARY_GATE_REQUIRE_PINNED_BASE=1, base_ref chooses"}]}
         base = base_ref
         # ``@file`` is an option too: pytest 8.2+ reads more arguments from it.
         options = [a for a in (pytest_args or []) if a.startswith(("-", "@"))]
@@ -402,9 +402,8 @@ def _pin_kind(pinned: Optional[str]) -> str:
 
 
 def _pin_required() -> bool:
-    """No run without ``ADVERSARY_GATE_BASE_REF`` unless the operator turned that off (4.0.0)."""
-    # Only an explicit 0, false or no turns it off: a typo keeps the pin.
-    return os.environ.get("ADVERSARY_GATE_REQUIRE_PINNED_BASE", "").strip().lower() not in ("0", "false", "no")
+    """No run without ``ADVERSARY_GATE_BASE_REF`` when the operator asks for that (3.x; the default from 4.0.0)."""
+    return os.environ.get("ADVERSARY_GATE_REQUIRE_PINNED_BASE", "").strip().lower() in ("1", "true", "yes")
 
 
 def gate_policy() -> Dict[str, Any]:

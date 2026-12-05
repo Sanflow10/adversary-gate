@@ -374,7 +374,7 @@ def prepare(
     coverage: bool = True,
     pytest_args: Sequence[str] = (),
     timeout: int = 600,
-    sandbox: Optional[str] = "bwrap",
+    sandbox: Optional[str] = "auto",
     require_network_isolation: bool = False,
 ) -> Evidence:
     repo = Path(repo).resolve()

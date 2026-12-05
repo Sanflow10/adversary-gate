@@ -128,15 +128,16 @@ inputs:
     required: false
   sandbox:
     description: >-
-      'bwrap' (default since 4.0.0), 'auto' or 'none'. bwrap wraps every run
-      in bubblewrap: no network, private PID and /tmp, read-only system, only
-      the repository writable, and refuses to start where bubblewrap cannot run
-      the project's interpreter (GitHub's hosted Ubuntu runners can). 'auto'
-      uses it where it can and says in the answer when it could not; 'none'
+      'auto' (the 3.x default), 'bwrap' (the default from 4.0.0) or 'none'.
+      bwrap wraps every run in bubblewrap: no network, private PID and /tmp,
+      read-only system, only the repository writable, and refuses to start
+      where bubblewrap cannot run the project's interpreter (GitHub's hosted
+      Ubuntu runners can). 'auto' uses it where it can and says in the answer
+      when it could not; 'none'
       turns it off (tests that need the network). Not a substitute for a
       container or VM -- see docs/EXECUTION_BOUNDARY.md.
     required: false
-    default: 'bwrap'
+    default: 'auto'
   small-change:
     description: >-
       'fail' (default) or 'review'. A change too small to measure -- every

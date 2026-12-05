@@ -148,7 +148,7 @@ def resolve_sandbox(sandbox: Optional[str], python: Optional[str] = None) -> Tup
     if sandbox == "bwrap" and chosen != "bwrap":
         # Installing is the fix only where bwrap is missing; elsewhere the reason names it.
         fix = "install bubblewrap (apt install bubblewrap), or " if why == _NOT_ON_PATH else ""
-        raise ValueError(f"--sandbox bwrap (the default) cannot run here: {why}; {fix}pass "
+        raise ValueError(f"--sandbox bwrap cannot run here: {why}; {fix}pass "
                          "--sandbox none to run the tests unsandboxed, which the answer then records")
     return chosen, why
 
