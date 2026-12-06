@@ -11,7 +11,8 @@ Duas regras que este arquivo obedece, e que valem mais que o formato:
    release, e este projeto já sofreu com README dizendo uma coisa e pacote
    dizendo outra (ver [`docs/AUDITORIA_CONFRONTO_v2.0.2.md`](docs/AUDITORIA_CONFRONTO_v2.0.2.md)).
 
-Versions before 4.0.0 are unsupported; their sections below are history.
+Versions before 4.0.1 are unsupported, except 3.0.20, the last 3.x release;
+their sections below are history.
 
 Versions before 3.0.4 are no longer distributed: their tags, GitHub Releases
 and PyPI files were removed, so the routes the sections below name for them
@@ -31,6 +32,28 @@ then the routes varied: `2.0.0`, `2.0.1` and `2.1.0` went up by API token, and
 the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
 
 ---
+
+## [3.0.20] — 2026-12-06
+
+The two fixes under 4.0.1, for workflows on `@v3`, with 3.0.19's defaults.
+3.0.19 said no 3.x release would follow; 3.0.20 breaks that promise once,
+because leaving `@v3` on a known wrong `MERGE` is worse. It is the last 3.x
+release: fixes go to 4.x. Nothing else changed.
+
+### Fixed
+
+- **An edited test module that the product imports goes to a person.** When a
+  package's own code imports the package (`import pkg`), the gate judges the
+  test modules under `pkg/` as source. An edit to one of them, appended tests
+  included, now turns a `MERGE` into `INCONCLUSIVE` with
+  `human_review_test_edit`, as an edit to any other baseline test does, and the
+  file is listed in `mutation.rewritten_tests_unmeasured`. Projects that keep
+  their tests inside the package (sympy's layout) will see this more often
+  until the gate tells those modules apart more narrowly.
+- **A new test in such a module can prove the fix.** The fail-to-pass run did
+  not lay the claim's own file over the baseline when the product imported it:
+  the new test was not found (pytest exit 4) and `fix_proven` stayed false on
+  honest patches. It is laid over now.
 
 ## [3.0.19] — 2026-12-05
 

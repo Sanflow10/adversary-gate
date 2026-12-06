@@ -1,6 +1,6 @@
 {
-  "record_id": "315b2d1100eb4060a8eb8afc548ba4c8",
-  "ts": "2026-12-05T08:10:24.907458+00:00",
+  "record_id": "84b11b5f76674537820e7af62a8be376",
+  "ts": "2026-12-06T17:47:53.788819+00:00",
   "kind": "decision",
   "decision": "block",
   "rounds_used": 4,
@@ -44,7 +44,7 @@
     },
     "reference_run": {
       "exit_code": 1,
-      "seconds": 1.698,
+      "seconds": 0.432,
       "hang_counts_as_kill": false
     },
     "reference_after": null,
@@ -70,7 +70,7 @@
   ],
   "full_suite_oracle": null,
   "execution": {
-    "python": "python3",
+    "python": "python",
     "timeout_seconds": 30,
     "cpu_seconds": 10,
     "memory_bytes": 536870912,
@@ -99,7 +99,7 @@
   },
   "discovery": null,
   "coverage_floor": 0.8,
-  "gate_version": "3.0.19",
+  "gate_version": "3.0.20",
   "policy": {
     "test_support": [],
     "triage": "none",

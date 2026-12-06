@@ -334,8 +334,8 @@ the one your `setup-python` step put there — or on the interpreter you name wi
 `timeout`, `cpu-seconds`, `memory`, `pass-env` and `env` are the CLI flags
 above.
 
-> **Which ref?** This is 3.0.19, the last 3.x release, on the floating `v3`
-> tag: the fixes to the answers that 4.0.0 has, with the 3.x defaults
+> **Which ref?** This is 3.0.20, the last 3.x release, on the floating `v3`
+> tag: the fixes to the answers that 4.0.1 has, with the 3.x defaults
 > (`sandbox: auto`, the MCP baseline pin optional), and no fixes after it.
 > `v4` follows the newest 4.x release. Moving from `@v3` to `@v4` needs bubblewrap on the runner, or
 > `sandbox: none`; GitHub's hosted Ubuntu runners have it. The
@@ -403,12 +403,12 @@ pip install adversary-gate
 ```
 
 PyPI gets each release from a signed tag through Trusted Publishing, and every
-file carries a PyPI provenance attestation. Versions before 3.0.19, and 3.x
+file carries a PyPI provenance attestation. Versions before 3.0.20, and 3.x
 once 4.x has a fix it lacks, are unsupported: each lacks fail-open fixes (a patch reaching `MERGE` it should
 not) that came after it. To pin the version:
 
 ```bash
-pip install adversary-gate==3.0.19
+pip install adversary-gate==3.0.20
 ```
 
 The same build is attached to the GitHub Release, at a plain public URL — no
@@ -416,7 +416,7 @@ PyPI, no GitHub login:
 
 ```bash
 # The tag carries the "v", the filename does not.
-pip install https://github.com/Sanflow10/adversary-gate/releases/download/v3.0.19/adversary_gate-3.0.19-py3-none-any.whl
+pip install https://github.com/Sanflow10/adversary-gate/releases/download/v3.0.20/adversary_gate-3.0.20-py3-none-any.whl
 ```
 
 Or follow `main` instead of a release:
