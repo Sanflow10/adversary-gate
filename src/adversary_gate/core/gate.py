@@ -986,6 +986,7 @@ class Gate:
         full_suite_passed: bool = True,
         full_suite_exit_codes: Optional[Sequence[int]] = None,
         suite_strength_unverified: bool = False,
+        full_suite_new_failures: Optional[Sequence[str]] = None,
     ) -> Decision:
         """Patch-level decision. Fail-closed by construction.
 
@@ -1032,6 +1033,12 @@ class Gate:
         ``suite_strength_unverified`` says "there was code to judge and we
         could not judge it". It is distinct from ``suite_strength is None``,
         which means "no code changed, the question does not apply".
+
+        ``full_suite_new_failures`` is set when a suite red on both sides was
+        compared test by test (4.1.0), and supersedes the exit codes: the
+        tests that fail on the patch's code and passed on the baseline. Any
+        is a collateral regression, as when the whole suite passed there;
+        none is a suite the patch kept as it found it.
         """
         if not 0 <= rounds_used <= self.max_rounds:
             return Decision.INCONCLUSIVE
@@ -1043,7 +1050,11 @@ class Gate:
             return Decision.BLOCK
 
         full_suite_unverifiable = False
-        if full_suite_exit_codes is not None:
+        if full_suite_new_failures:
+            return Decision.BLOCK
+        if full_suite_new_failures is not None:
+            pass  # red on both sides, and nothing failed that passed on the baseline
+        elif full_suite_exit_codes is not None:
             if len(full_suite_exit_codes) != 2:
                 return Decision.INCONCLUSIVE
             baseline_code, patch_code = full_suite_exit_codes
