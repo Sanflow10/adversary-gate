@@ -33,6 +33,37 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
 
 ---
 
+## [Unreleased]
+
+### Changed
+
+- **A full suite that already fails on the baseline is compared test by test.**
+  It was `INCONCLUSIVE` whatever the patch did, so a project whose suite always
+  has a red test never got an answer from it. Now a test that passes on the
+  baseline and fails on the patch's code is a regression: `BLOCK`, naming the
+  test. A test that fails in both of two baseline runs says nothing about the
+  patch; one that failed in only one of them is flaky, and the answer stays
+  `INCONCLUSIVE`. The comparison is made only when pytest ran the suite (not
+  under `--full-suite-command`), both sides reached every test they collected,
+  and every line of the short summary names a collected test and agrees with
+  the count line and the exit code; otherwise nothing changes.
+  `execution.full_suite_compared` records the counts and the ids. When the
+  patch side is red and nothing new fails, the baseline's suite runs a second
+  time.
+  > **Before upgrading.** A workflow that lets exit 2 through will see exit 1
+  > on some of the patches it used to let pass: the ones that break a test the
+  > baseline passes, in a suite that was already red.
+- **The full suite runs to the end.** Its run passes `--maxfail=0` after the
+  project's own options, so a project's `-x` or `--maxfail` no longer stops it
+  at the first failure.
+
+### Docs
+
+- `--diff` and `--coverage-json` are the operator's: the gate parses them and
+  records their hashes, but nothing shows the coverage report came from a real
+  run. The Action's `base-sha` mode and the MCP server make both files
+  themselves (README, SECURITY.md, HOW_IT_DECIDES).
+
 ## [4.0.1] — 2026-12-06
 
 A security release; upgrade from 4.0.0. No default changed.
