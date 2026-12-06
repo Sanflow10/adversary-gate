@@ -37,7 +37,7 @@ Coverage is an **evidence** question, not a parameter. There are exactly three w
 
 | `--coverage-source` | Inputs | Meaning |
 |---|---|---|
-| `computed` (via `auto`) | `--diff` + `--coverage-json` | The gate parses the unified diff and the coverage.py JSON report itself, and records the SHA-256 of both. **This is the only measured option.** |
+| `computed` (via `auto`) | `--diff` + `--coverage-json` | The gate parses the unified diff and the coverage.py JSON report itself, and records the SHA-256 of both. **This is the only measured option**, measured from files the gate does not authenticate: they are the operator's (see SECURITY.md). |
 | `untrusted` | `--coverage-ratio` | A number the caller asserts. Accepted only when you say so out loud; the artefact marks it `untrusted`. |
 | `none` (via `auto`) | neither | No evidence. `diff_coverage_ratio` is `null` and the floor is not cleared → `INCONCLUSIVE`. |
 
