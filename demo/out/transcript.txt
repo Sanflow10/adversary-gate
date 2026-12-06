@@ -1,4 +1,4 @@
-AdversaryGate v4.0.0 — demonstração ao vivo
+AdversaryGate v4.0.1 — demonstração ao vivo
 repositório: ag-310
 
   Três cenários. B e C são o mesmo patch: mesmo código, mesmos
@@ -8,8 +8,8 @@ repositório: ag-310
   CENÁRIO A — patch quebra o teste
 ==========================================================================
   $ adversary-gate \
-      --baseline /tmp/ag-demo-xu1_efe7/baseline
-      --patch /tmp/ag-demo-xu1_efe7/patch_broken
+      --baseline /tmp/ag-demo-atj3ts16/baseline
+      --patch /tmp/ag-demo-atj3ts16/patch_broken
       --test-path test_sum.py
       --test-id test_ops
       --coverage-source untrusted
@@ -21,14 +21,14 @@ repositório: ag-310
     coverage    : 1.0   (source=untrusted)
     força suíte : None   (limite inferior None, medida=True)
     suíte total : ran=True
-    tempo       : 21.7s
+    tempo       : 5.8s
 
 ==========================================================================
   CENÁRIO B — patch limpo, SEM evidência de cobertura
 ==========================================================================
   $ adversary-gate \
-      --baseline /tmp/ag-demo-xu1_efe7/baseline
-      --patch /tmp/ag-demo-xu1_efe7/patch_clean
+      --baseline /tmp/ag-demo-atj3ts16/baseline
+      --patch /tmp/ag-demo-atj3ts16/patch_clean
       --test-path test_sum.py
       --test-id test_ops
 
@@ -38,18 +38,18 @@ repositório: ag-310
     coverage    : None   (source=none)
     força suíte : 1.0   (limite inferior 0.7527, medida=True)
     suíte total : ran=True
-    tempo       : 28.2s
+    tempo       : 7.3s
 
 ==========================================================================
   CENÁRIO C — patch limpo, COM evidência de cobertura
 ==========================================================================
   $ adversary-gate \
-      --baseline /tmp/ag-demo-xu1_efe7/baseline
-      --patch /tmp/ag-demo-xu1_efe7/patch_clean
+      --baseline /tmp/ag-demo-atj3ts16/baseline
+      --patch /tmp/ag-demo-atj3ts16/patch_clean
       --test-path test_sum.py
       --test-id test_ops
-      --diff /tmp/ag-demo-xu1_efe7/change.diff
-      --coverage-json /tmp/ag-demo-xu1_efe7/coverage.json
+      --diff /tmp/ag-demo-atj3ts16/change.diff
+      --coverage-json /tmp/ag-demo-atj3ts16/coverage.json
 
     exit code   : 0
     decision    : merge
@@ -57,7 +57,7 @@ repositório: ag-310
     coverage    : 1.0   (source=computed)
     força suíte : 1.0   (limite inferior 0.7527, medida=True)
     suíte total : ran=True
-    tempo       : 28.9s
+    tempo       : 7.3s
 
 ==========================================================================
   ARTEFATO DE EVIDÊNCIA — cenário C (demo/out/evidence_c.json)

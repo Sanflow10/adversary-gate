@@ -173,6 +173,17 @@ def rewritten_test_files(baseline_dir: Path, patch_dir: Path) -> List[str]:
     return _rewritten_test_files(baseline_dir, patch_dir)
 
 
+def changed_product_imported_tests(baseline_dir: Path, patch_dir: Path) -> List[str]:
+    """Baseline test modules the product imports that the patch changed or deleted."""
+    # Judged as source, these are in no oracle set (never put back from the
+    # baseline, never in rewritten_test_files), so an edit to one goes to a
+    # person like any other edit to a baseline test (4.0.1). A baseline test
+    # the patch makes product is already in rewritten_test_files.
+    base = Path(baseline_dir)
+    return sorted(rel for rel in production_imported_tests(base)
+                  if _bytes_differ(base / rel, Path(patch_dir) / rel))
+
+
 def transplant_tree(baseline_dir: Path, patch_dir: Path, into: Path) -> Path:
     """Public: a copy of the patch's tree with every baseline test file put back."""
     return _transplant(baseline_dir, patch_dir, None, into)
@@ -802,7 +813,12 @@ class Gate:
         with tempfile.TemporaryDirectory(prefix="adversary-f2p-") as scratch:
             tree = Path(scratch) / "tree"
             shutil.copytree(baseline_dir, tree, symlinks=True, ignore=_COPY_IGNORE)
-            for rel, source in self._baseline_tests(patch_dir, scans).items():
+            tests = dict(self._baseline_tests(patch_dir, scans))
+            # The claim's own file too when the product imports it and it is
+            # judged as source: the new test was not in the tree, every run
+            # exited 4 and the fix was never proven (4.0.1, sympy's layout).
+            tests.setdefault(claim.test_path, Path(patch_dir) / claim.test_path)
+            for rel, source in tests.items():
                 target = tree / rel
                 if target.is_symlink() or target.is_dir():
                     continue
