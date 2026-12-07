@@ -16,6 +16,7 @@ the patch *proved* a fix.
 from __future__ import annotations
 
 import contextlib
+import difflib
 import functools
 import io
 import json
@@ -853,6 +854,95 @@ class TestNextSteps(unittest.TestCase):
             self.assertEqual(payload["decision"], "block")
             self.assertEqual({s["action"] for s in payload["next_steps"]}, {"fix_code"})
             self._assert_safe(payload["next_steps"], root)
+
+
+class TestTheStrengthShortfallSaysWhich(unittest.TestCase):
+    """A test that missed a mutant, or too few mutants to decide (4.1.0).
+
+    Both leave the lower bound under the floor, and they ask for different
+    things: a survivor is a test to write; a clean full kill of a small change
+    is for a person to sign. ``suite_strength_shortfall`` says which, with the
+    counts, so nobody has to read it out of the reason.
+    """
+
+    def _patch(self, root: Path, text: str) -> None:
+        (root / "patch" / "calc.py").write_text(text)
+        (root / "change.diff").write_text("".join(difflib.unified_diff(
+            CALC.splitlines(True), text.splitlines(True), "a/calc.py", "b/calc.py", n=0)))
+        executed = sorted({n for n in range(1, text.count("\n") + 2) if text.split("\n")[n - 1].strip()})
+        (root / "cov.json").write_text(json.dumps({"files": {"calc.py": {"executed_lines": executed}}}))
+
+    def test_four_of_four_goes_to_a_person(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _tree(root, 4)
+            code, payload = _cli(root)
+            self.assertEqual(code, EXIT_INCONCLUSIVE)
+            self.assertEqual(payload["human_review"]["kind"], "small_change")
+            shortfall = payload["suite_strength_shortfall"]
+            self.assertEqual((shortfall["kind"], shortfall["mutants_counted"], shortfall["mutants_survived"],
+                              shortfall["kills_needed"], shortfall["floor"]),
+                             ("too_few_mutants", 4, 0, 5, 0.75), shortfall)
+            self.assertLess(shortfall["lower_bound"], 0.75)
+
+    def test_five_of_five_can_merge(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _tree(root, 5)
+            code, payload = _cli(root)
+            self.assertEqual(code, EXIT_MERGE, payload["reason"])
+            self.assertIsNone(payload["suite_strength_shortfall"])
+
+    def test_four_of_five_is_a_mutant_to_kill(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _tree(root, 5)
+            for side in ("baseline", "patch"):
+                (root / side / "test_calc.py").write_text(TESTS.replace("    assert mod(7, 3) == 1\n", ""))
+            code, payload = _cli(root)
+            self.assertEqual(code, EXIT_INCONCLUSIVE)
+            self.assertIsNone(payload["human_review"])
+            self.assertIn("kill_mutant", [s["action"] for s in payload["next_steps"]])
+            shortfall = payload["suite_strength_shortfall"]
+            self.assertEqual((shortfall["kind"], shortfall["mutants_survived"]), ("survivors", 1), shortfall)
+
+        with self.subTest("three of four: a survivor, not a small sample"), \
+                tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _tree(root, 4)
+            for side in ("baseline", "patch"):
+                (root / side / "test_calc.py").write_text(TESTS.replace("    assert div(8, 2) == 4\n", ""))
+            _, payload = _cli(root)
+            shortfall = payload["suite_strength_shortfall"]
+            self.assertEqual((shortfall["kind"], shortfall["mutants_survived"], shortfall["kills_needed"]),
+                             ("survivors", 1, None), shortfall)
+            self.assertIsNone(payload["human_review"])
+
+    def test_a_change_no_mutant_reaches_is_no_evidence(self):
+        # A call on its own line: nothing to break, nothing measured.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _tree(root, 0)
+            self._patch(root, CALC + "print('loaded')\n")
+            code, payload = _cli(root)
+            self.assertEqual(code, EXIT_INCONCLUSIVE, payload["reason"])
+            self.assertIsNone(payload["human_review"])
+
+    def test_a_changed_def_line_says_the_sample_is_small_and_still_routes_nothing(self):
+        # A ``def`` line no mutant breaks can swap two parameters or drop a
+        # default: it stays a gap, so no human_review, which the Action's
+        # small-change: review would pass. The sample is small all the same.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _tree(root, 4)
+            text = (root / "patch" / "calc.py").read_text().replace("def add(a, b):", "def add(b, a):")
+            self._patch(root, text)
+            code, payload = _cli(root)
+            self.assertEqual(code, EXIT_INCONCLUSIVE, payload["reason"])
+            self.assertIsNone(payload["human_review"])
+            shortfall = payload["suite_strength_shortfall"]
+            self.assertEqual((shortfall["kind"], shortfall["kills_needed"]), ("too_few_mutants", 5), shortfall)
+            self.assertIn("calc.py:1", shortfall["unbroken_lines"])
 
 
 class TestFixedIsNotNoRegression(unittest.TestCase):

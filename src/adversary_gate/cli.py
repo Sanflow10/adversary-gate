@@ -258,6 +258,31 @@ def _decisive(verdicts: Sequence[GateVerdict]) -> Optional[GateVerdict]:
     return verdicts[0] if verdicts else None
 
 
+def _strength_shortfall(mutation, lower, args) -> Optional[Dict[str, Any]]:
+    """Why suite strength's lower bound is under the floor, as data (4.1.0)."""
+    # ``survivors``: a claim missed a mutant; a test kills it. Otherwise every
+    # mutant counted died, and n of n under the floor is a sample too small to
+    # decide (``too_few_mutants``), whatever else is missing: the changed lines
+    # no mutant broke are listed beside it. Only ``human_review`` routes the
+    # answer, and only when the small sample is the one gap (3.0.18): a changed
+    # ``def`` line no mutant broke can still swap two parameters.
+    m = mutation or {}
+    if lower is None or lower >= args.suite_strength_floor:
+        return None
+    survived = len(m.get("survivors") or [])
+    return {
+        "kind": "survivors" if survived else "too_few_mutants",
+        "mutants_counted": m.get("mutants_counted"),
+        "mutants_killed": m.get("mutants_killed"),
+        "mutants_survived": survived,
+        "lower_bound": lower,
+        "floor": args.suite_strength_floor,
+        "kills_needed": None if survived else kills_to_clear(args.suite_strength_floor,
+                                                              args.strength_confidence),
+        "unbroken_lines": list(m.get("unmutated_lines") or [])[:20],
+    }
+
+
 def _too_few_mutants(mutation, args) -> Optional[int]:
     """How many kills the floor needs, when the only shortfall is the sample's size."""
     # Every mutant measured and killed, none stillborn, no line left without a
@@ -2216,6 +2241,7 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
             "suite_strength_floor": args.suite_strength_floor,
             "suite_strength_lower": strength_judged,
             "suite_strength_confidence": args.strength_confidence,
+            "suite_strength_shortfall": _strength_shortfall(mutation_detail, strength_judged, args),
             "mutation": mutation_detail,
             "diff_coverage_ratio": coverage_ratio,
             "diff_coverage_source": coverage_source,

@@ -69,7 +69,16 @@ were simply too few, the `reason` says *"the change is too small to measure at
 this floor"* and gives the count — weak tests look different: a survivor, named
 in `next_steps`. With a changed line that has no mutant
 (`mutation.unmutated_lines`: the `def` line of a new function is one), the
-`reason` gives only the count of killed mutants.
+`reason` gives only the count of killed mutants: a `def` line no mutant broke
+can still swap two parameters or drop a default.
+
+From 4.1.0 `suite_strength_shortfall` says which of the two it is whenever the
+lower bound is under the floor, as data rather than wording: `kind` is
+`survivors` (a claim missed a mutant; `next_steps` names it) or
+`too_few_mutants` (every mutant counted died), with the mutants counted,
+killed and survived, the lower bound, the floor, the kills the floor takes and
+the changed lines no mutant broke. It routes nothing: `too_few_mutants` beside
+an unbroken line is still not a `human_review`.
 More tests cannot add mutants; only a bigger change can. What remains is the
 operator's choice, never the patch's — which is why `next_steps`, which an
 agent reads, names no flag:
