@@ -298,6 +298,10 @@ class TestRunValidation(unittest.TestCase):
         does not get it finds out *before* anything executes; whether this
         happens to have bubblewrap says nothing about whether that holds.
         """
+        # The probe's answer is kept per process: a faked "missing" must not
+        # outlive this test and turn the real bwrap runs below away.
+        runner._AUTO.clear()
+        self.addCleanup(runner._AUTO.clear)
         with mock.patch.object(runner, "bwrap_available", return_value=False):
             with self.assertRaises(ValueError) as ctx:
                 run_test(self.root, "test_ok.py", "test_ok", sandbox="bwrap")
