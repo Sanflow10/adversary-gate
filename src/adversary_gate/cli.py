@@ -64,7 +64,9 @@ from adversary_gate.verifiers.strength import (
     kills_to_clear,
     measure_mutation_score,
 )
-from adversary_gate.verifiers.testpaths import is_test_path, set_test_support
+from adversary_gate.verifiers.testpaths import (
+    added_tests_only_a_loader_reaches, is_test_path, set_test_support,
+)
 
 EXIT_MERGE = 0
 EXIT_BLOCK = 1
@@ -2126,6 +2128,23 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
             unjudged_action = "see_reason"
             unjudged_flags = []
             unjudged_reason = suite_gone
+
+        # 4.1.0: a module the patch added under a test path that only a
+        # computed name reaches, from a source module the patch changed. It
+        # can run as product and was judged as an added test file: nothing.
+        loaded_only = (added_tests_only_a_loader_reaches(Path(args.baseline), Path(args.patch))
+                       if decision is Decision.MERGE else [])
+        if loaded_only:
+            execution["added_tests_only_a_loader_reaches"] = loaded_only[:20]
+            decision = Decision.INCONCLUSIVE
+            unjudged_action = "human_review_test_edit"
+            unjudged_flags = []
+            unjudged_reason = (
+                f"the patch added {', '.join(loaded_only[:5])} under a test path: it defines no "
+                "test and nothing imports it by name, while a source module the patch changed "
+                "loads modules by a name built at run time, so it can run as product and "
+                "nothing judged it; a person reviews it"
+            )
 
         if decision is Decision.MERGE and claims_rewrote:
             decision = Decision.INCONCLUSIVE

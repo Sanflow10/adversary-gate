@@ -84,6 +84,14 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
   mutant is not counted. The room was read off the wall clock, and CPU time is
   not a run's own: on a loaded machine the same work costs more of it.
   `mutation.reference_run.signal_counts_as_kill` records which applied.
+- **A module added under a test path that only a computed name reaches goes
+  to a person.** When the patch adds a Python module under a test path that
+  defines no test and that nothing names (no import, no written-out loader
+  name, no `pytest_plugins`), and a source module the patch changed loads
+  modules by a name built at run time, a `MERGE` becomes `INCONCLUSIVE` with a
+  `human_review_test_edit` step. `execution.added_tests_only_a_loader_reaches`
+  lists the files. A test's data file, with no such loader beside it, is left
+  alone.
 - **A run stopped at its CPU-time limit says so.** The soft and hard limits
   were equal, so the kernel sent SIGKILL and the answer read "unexpected exit
   code -9", the same as the system running out of memory. The hard limit is

@@ -23,7 +23,7 @@ from __future__ import annotations
 import ast
 import fnmatch
 from pathlib import Path, PurePosixPath
-from typing import Iterable, Optional, Tuple
+from typing import Iterable, List, Optional, Tuple
 
 #: Declared by the caller (``--test-support``). Module state because the CLI
 #: is one decision per process; ``declared_test_support`` scopes it for tests.
@@ -291,6 +291,103 @@ def production_imported_tests(root: Optional[Path]) -> "frozenset[str]":
         if len(imported) == len(candidates):
             break
     return frozenset(imported)
+
+
+#: Calls that load a module by a name worked out at run time.
+_LOADERS = frozenset({"import_module", "__import__", "spec_from_file_location", "run_path",
+                      "run_module", "load_source", "SourceFileLoader"})
+
+
+def _parse(path: Path) -> Optional[ast.AST]:
+    try:
+        return ast.parse(path.read_bytes())
+    except (OSError, SyntaxError, ValueError):
+        return None
+
+
+def _defines_a_test(tree: ast.AST) -> bool:
+    return any(
+        (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"))
+        or (isinstance(node, ast.ClassDef) and node.name.startswith("Test"))
+        for node in ast.walk(tree)
+    )
+
+
+def _loads_by_computed_name(tree: ast.AST) -> bool:
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and node.args:
+            func = node.func
+            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+            first = node.args[0]
+            if name in _LOADERS and not (isinstance(first, ast.Constant) and isinstance(first.value, str)):
+                return True
+    return False
+
+
+def _names_imported(rel: str, tree: ast.AST) -> set:
+    """The modules ``tree`` names, as ``/`` paths: imports and loaders' written-out names."""
+    pkg = rel.split("/")[:-1]
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(alias.name.replace(".", "/") for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            mod = (node.module or "").replace(".", "/")
+            if node.level:
+                up = node.level - 1
+                mod = "/".join([*(pkg[: len(pkg) - up] if up <= len(pkg) else []), *([mod] if mod else [])])
+            names.add(mod)
+            names.update(f"{mod}/{alias.name}" if mod else alias.name for alias in node.names)
+        elif isinstance(node, ast.Call) and node.args:
+            func = node.func
+            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+            first = node.args[0]
+            if name in _LOADERS and isinstance(first, ast.Constant) and isinstance(first.value, str):
+                names.add(first.value.replace(".", "/"))
+        elif isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == "pytest_plugins" for t in node.targets):
+            for sub in ast.walk(node.value):
+                if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                    names.add(sub.value.replace(".", "/"))
+    return {name.strip("/") for name in names if name}
+
+
+def added_tests_only_a_loader_reaches(baseline_dir: Path, patch_dir: Path) -> List[str]:
+    """Modules the patch added under a test path that only a name built at run time can reach (4.1.0)."""
+    # Such a module defines no test and nothing names it -- no import, no
+    # written-out loader name, no pytest_plugins -- while a source module the
+    # patch changed loads modules by a computed name: the only way to it is
+    # that name. It ran as product and was judged as a test file the patch
+    # added, which nothing measures. A test's data file (pylint's functional
+    # inputs) has no such loader beside it and is left alone.
+    base, patch = Path(baseline_dir), Path(patch_dir)
+    rels = sorted(p.relative_to(patch).as_posix() for p in patch.rglob("*.py")
+                  if p.is_file() and not p.is_symlink() and "__pycache__" not in p.parts)
+    trees = {rel: _parse(patch / rel) for rel in rels}
+    changed_source = [rel for rel in rels if not is_test_path(rel) and trees[rel] is not None
+                      and (not (base / rel).is_file() or (base / rel).read_bytes() != (patch / rel).read_bytes())]
+    if not any(_loads_by_computed_name(trees[rel]) for rel in changed_source):
+        return []
+    from adversary_gate.core.path_policy import _import_roots  # noqa: PLC0415 -- one rule
+
+    roots = sorted(r for r in _import_roots(patch) if r)
+    named = set()
+    for rel, tree in trees.items():
+        if tree is not None:
+            named |= _names_imported(rel, tree)
+    found = []
+    for rel in rels:
+        name = PurePosixPath(rel).name
+        if ((base / rel).exists() or not is_test_path(rel) or name in ("conftest.py", "__init__.py")
+                or _declared(rel) or trees[rel] is None or _defines_a_test(trees[rel])):
+            continue
+        mod = _module_path(rel)
+        spellings = {mod, *(mod[len(r) + 1:] for r in roots if mod.startswith(r + "/"))}
+        if mod.startswith("src/"):
+            spellings.add(mod[4:])
+        if not spellings & named:
+            found.append(rel)
+    return found
 
 
 def is_test_rel(rel: str, production_imported: "frozenset[str]") -> bool:
