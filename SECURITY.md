@@ -98,8 +98,13 @@ them produces a `MERGE` it should not:
   fail-open an audit raised). The detection reads imports from the AST, and a
   name written out as a string in `importlib.import_module` or `__import__` is
   read too: a module reached only through a name built at run time, or an
-  import path the resolver does not match, is not caught. Declare a real test
-  helper with `--test-support`; do not place product code under a test path.
+  import path the resolver does not match, is not caught. A test package the
+  product reaches as a whole (`import tests`, `from pkg import tests`,
+  `pkg.tests` from `import pkg`) makes every module in it source. Importing a
+  package that is not a test package does not (4.1.0): `import pkg` reaches
+  `pkg/tests` only where something names it, and a name built at run time from
+  `pkg` alone is the case above. Declare a real test helper with
+  `--test-support`; do not place product code under a test path.
 - **A document can hold code.** A changed document counts as code when a
   changed module names something that runs text (`exec`, `subprocess.run`, a
   loader). A module that builds that name at run time, or runs the text through

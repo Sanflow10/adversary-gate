@@ -120,6 +120,11 @@ def _overridable_test(rel: str) -> bool:
     return is_test_path(posix)
 
 
+def _test_package(package: str) -> bool:
+    """A package of tests: under a ``tests`` directory, or named ``test*``."""
+    return is_test_path(package + "/__init__.py") or PurePosixPath(package).name.startswith("test")
+
+
 def _module_path(rel: str) -> str:
     """The module a file is imported as, as a ``/`` path with no ``.py``."""
     if rel.endswith("/__init__.py"):
@@ -164,6 +169,8 @@ def production_imported_tests(root: Optional[Path]) -> "frozenset[str]":
                for rel, mod in candidates.items()}
 
     imported: set = set()
+    # Each package once: an attribute chain names the same ones over and over.
+    packages_seen: set = set()
 
     def record(dotted: str) -> None:
         dotted = dotted.strip("/")
@@ -184,13 +191,24 @@ def production_imported_tests(root: Optional[Path]) -> "frozenset[str]":
         import *`` -- reaches every module in it once something loads them, by
         an attribute, an alias, ``getattr`` or the star. Following each spelling
         did not converge (3.0.11), so every module under it is product."""
+        # Only a test package (4.1.0). ``import sympy`` made all 651 test
+        # modules under ``sympy/*/tests`` product, and ``import logging`` the
+        # ones under ``testing/logging``, through the alias. A package that is
+        # not a test package reaches its tests only where something names
+        # them, which the imports and attribute chains read here find.
         dotted = dotted.strip("/")
-        if not dotted:
+        if not dotted or dotted in packages_seen:
             return
+        packages_seen.add(dotted)
         for rel, mod in candidates.items():
             names = {mod, *aliases[rel]} | ({mod[4:]} if mod.startswith("src/") else set())
-            if any(name.startswith(dotted + "/") for name in names):
-                imported.add(rel)
+            for name in names:
+                if name.startswith(dotted + "/"):
+                    # Each name is a tail of the path: the package it names.
+                    package = mod[: len(mod) - len(name) + len(dotted)]
+                    if _test_package(package):
+                        imported.add(rel)
+                        break
 
     # To a fixed point: a test-named module the product imports is product,
     # so what it imports is reached by production too. Until 3.0.8 only the
@@ -235,9 +253,11 @@ def production_imported_tests(root: Optional[Path]) -> "frozenset[str]":
                 if any(alias.name == "*" for alias in node.names):
                     record_package(prefix)
                 for alias in node.names:
-                    record("/".join([prefix, alias.name]) if prefix else alias.name)
-                    bound[alias.asname or alias.name] = (
-                        "/".join([prefix, alias.name]) if prefix else alias.name)
+                    named = "/".join([prefix, alias.name]) if prefix else alias.name
+                    record(named)
+                    # ``from pkg import tests``: a test package, imported whole.
+                    record_package(named)
+                    bound[alias.asname or alias.name] = named
         for node in ast.walk(tree):
             # ``importlib.import_module("tests.rates")`` or ``__import__``
             # with the name written out: the AST has it, so it counts. A name
@@ -263,6 +283,10 @@ def production_imported_tests(root: Optional[Path]) -> "frozenset[str]":
                 for attr in reversed(names):
                     path = path + "/" + attr
                     record(path)
+                    # ``pkg.tests`` reached from ``import pkg``: what follows
+                    # can be a ``getattr`` with any name, as after ``import
+                    # tests`` (4.1.0, when ``import pkg`` stopped covering it).
+                    record_package(path)
         queue.extend(sorted(imported - before))
         if len(imported) == len(candidates):
             break
