@@ -260,25 +260,26 @@ def _decisive(verdicts: Sequence[GateVerdict]) -> Optional[GateVerdict]:
 
 def _strength_shortfall(mutation, lower, args) -> Optional[Dict[str, Any]]:
     """Why suite strength's lower bound is under the floor, as data (4.1.0)."""
-    # ``survivors``: a claim missed a mutant; a test kills it. Otherwise every
-    # mutant counted died, and n of n under the floor is a sample too small to
-    # decide (``too_few_mutants``), whatever else is missing: the changed lines
-    # no mutant broke are listed beside it. Only ``human_review`` routes the
-    # answer, and only when the small sample is the one gap (3.0.18): a changed
-    # ``def`` line no mutant broke can still swap two parameters.
+    # ``survivors``: a claim missed a mutant; a test kills it. ``small_sample``:
+    # everything was measured, every mutant died, and only their number fell
+    # short -- the same test as for ``human_review``. ``unmeasured``: no
+    # survivor, but a changed line no mutant broke, a blind spot, a stillborn
+    # mutant or a file the gate could not judge; a ``def`` line no mutant broke
+    # can swap two parameters, which is not a small sample. Data only: only
+    # ``human_review`` routes the answer.
     m = mutation or {}
     if lower is None or lower >= args.suite_strength_floor:
         return None
     survived = len(m.get("survivors") or [])
+    needed = _too_few_mutants(m, args)  # None with a survivor
     return {
-        "kind": "survivors" if survived else "too_few_mutants",
+        "kind": "survivors" if survived else "small_sample" if needed else "unmeasured",
         "mutants_counted": m.get("mutants_counted"),
         "mutants_killed": m.get("mutants_killed"),
         "mutants_survived": survived,
         "lower_bound": lower,
         "floor": args.suite_strength_floor,
-        "kills_needed": None if survived else kills_to_clear(args.suite_strength_floor,
-                                                              args.strength_confidence),
+        "kills_needed": needed,
         "unbroken_lines": list(m.get("unmutated_lines") or [])[:20],
     }
 

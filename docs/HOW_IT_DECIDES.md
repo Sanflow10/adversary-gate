@@ -74,11 +74,13 @@ can still swap two parameters or drop a default.
 
 From 4.1.0 `suite_strength_shortfall` says which of the two it is whenever the
 lower bound is under the floor, as data rather than wording: `kind` is
-`survivors` (a claim missed a mutant; `next_steps` names it) or
-`too_few_mutants` (every mutant counted died), with the mutants counted,
-killed and survived, the lower bound, the floor, the kills the floor takes and
-the changed lines no mutant broke. It routes nothing: `too_few_mutants` beside
-an unbroken line is still not a `human_review`.
+`survivors` (a claim missed a mutant; `next_steps` names it), `small_sample`
+(everything was measured, every mutant died, and only their number fell short:
+the case `human_review` names) or `unmeasured` (no survivor, but a changed line
+no mutant broke, a blind spot, a stillborn mutant or a file the gate could not
+judge). It carries the mutants counted, killed and survived, the lower bound,
+the floor, the kills the floor takes (for `small_sample`) and the changed lines
+no mutant broke. It routes nothing; only `human_review` does.
 More tests cannot add mutants; only a bigger change can. What remains is the
 operator's choice, never the patch's — which is why `next_steps`, which an
 agent reads, names no flag:

@@ -865,10 +865,11 @@ class TestTheStrengthShortfallSaysWhich(unittest.TestCase):
     counts, so nobody has to read it out of the reason.
     """
 
-    def _patch(self, root: Path, text: str) -> None:
+    def _patch(self, root: Path, text: str, base: str = CALC) -> None:
+        (root / "baseline" / "calc.py").write_text(base)
         (root / "patch" / "calc.py").write_text(text)
         (root / "change.diff").write_text("".join(difflib.unified_diff(
-            CALC.splitlines(True), text.splitlines(True), "a/calc.py", "b/calc.py", n=0)))
+            base.splitlines(True), text.splitlines(True), "a/calc.py", "b/calc.py", n=0)))
         executed = sorted({n for n in range(1, text.count("\n") + 2) if text.split("\n")[n - 1].strip()})
         (root / "cov.json").write_text(json.dumps({"files": {"calc.py": {"executed_lines": executed}}}))
 
@@ -882,7 +883,7 @@ class TestTheStrengthShortfallSaysWhich(unittest.TestCase):
             shortfall = payload["suite_strength_shortfall"]
             self.assertEqual((shortfall["kind"], shortfall["mutants_counted"], shortfall["mutants_survived"],
                               shortfall["kills_needed"], shortfall["floor"]),
-                             ("too_few_mutants", 4, 0, 5, 0.75), shortfall)
+                             ("small_sample", 4, 0, 5, 0.75), shortfall)
             self.assertLess(shortfall["lower_bound"], 0.75)
 
     def test_five_of_five_can_merge(self):
@@ -928,21 +929,43 @@ class TestTheStrengthShortfallSaysWhich(unittest.TestCase):
             self.assertEqual(code, EXIT_INCONCLUSIVE, payload["reason"])
             self.assertIsNone(payload["human_review"])
 
-    def test_a_changed_def_line_says_the_sample_is_small_and_still_routes_nothing(self):
-        # A ``def`` line no mutant breaks can swap two parameters or drop a
-        # default: it stays a gap, so no human_review, which the Action's
-        # small-change: review would pass. The sample is small all the same.
+    def _review_step(self, payload, code):
+        """What the Action's step does with this answer under small-change: review."""
+        from adversary_gate.integrations import action_review
+
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "out"
+            with mock.patch("sys.stdin", io.StringIO(json.dumps(payload))), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                step = action_review.main(["--exit-code", str(code), "--mode", "review",
+                                           "--output", str(output)])
+            return step, output.read_text()
+
+    def test_a_def_line_no_mutant_broke_is_not_a_small_sample(self):
+        # Every mutant died, but a changed ``def`` line had none: swapped
+        # parameters, or a default gone. Not measured, so no human_review, and
+        # the Action's small-change: review keeps the step failing.
+        add = ("def add(a, b):", "def add(b, a):", CALC)
+        default = ("def add(a, b):", "def add(a, b):", CALC.replace("def add(a, b):", "def add(a, b=0):"))
+        for name, (old, new, base) in (("parameters swapped", add), ("default removed", default)):
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                _tree(root, 4)
+                self._patch(root, (root / "patch" / "calc.py").read_text().replace(old, new), base)
+                code, payload = _cli(root)
+                self.assertEqual(code, EXIT_INCONCLUSIVE, payload["reason"])
+                self.assertIsNone(payload["human_review"])
+                shortfall = payload["suite_strength_shortfall"]
+                self.assertEqual((shortfall["kind"], shortfall["kills_needed"]), ("unmeasured", None), shortfall)
+                self.assertIn("calc.py:1", shortfall["unbroken_lines"])
+                self.assertEqual(self._review_step(payload, code), (EXIT_INCONCLUSIVE, "review-required=false\n"))
+
+    def test_the_action_passes_only_the_small_sample(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             _tree(root, 4)
-            text = (root / "patch" / "calc.py").read_text().replace("def add(a, b):", "def add(b, a):")
-            self._patch(root, text)
             code, payload = _cli(root)
-            self.assertEqual(code, EXIT_INCONCLUSIVE, payload["reason"])
-            self.assertIsNone(payload["human_review"])
-            shortfall = payload["suite_strength_shortfall"]
-            self.assertEqual((shortfall["kind"], shortfall["kills_needed"]), ("too_few_mutants", 5), shortfall)
-            self.assertIn("calc.py:1", shortfall["unbroken_lines"])
+            self.assertEqual(self._review_step(payload, code), (0, "review-required=true\n"))
 
 
 class TestFixedIsNotNoRegression(unittest.TestCase):

@@ -63,12 +63,14 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
   3.0.6. In those layouts an edited test is judged with the baseline's copy
   again, which can turn an `INCONCLUSIVE` into a `BLOCK`.
 - **`suite_strength_shortfall` says why the strength is under the floor.**
-  `kind` is `survivors` (a claim missed a mutant) or `too_few_mutants` (every
-  mutant counted died, too few of them to decide), with the counts, the lower
-  bound, the floor, the kills the floor takes and the changed lines no mutant
-  broke. It is data only: `human_review` (`small_change`), which the Action's
-  `small-change: review` passes, is still set only when the small sample is the
-  one gap.
+  `kind` is `survivors` (a claim missed a mutant), `small_sample` (everything
+  was measured, every mutant died, only their number fell short) or
+  `unmeasured` (a changed line no mutant broke, such as a `def` line that swaps
+  two parameters, a blind spot, a stillborn mutant or a file the gate could not
+  judge), with the counts, the lower bound, the floor, the kills the floor takes
+  and the changed lines no mutant broke. It is data only: `human_review`
+  (`small_change`), which the Action's `small-change: review` passes, is still
+  set only when the small sample is the one gap.
 - **The full suite runs to the end.** Its run passes `--maxfail=0` after the
   project's own options, so a project's `-x` or `--maxfail` no longer stops it
   at the first failure.
