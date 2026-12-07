@@ -53,6 +53,15 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
   > **Before upgrading.** A workflow that lets exit 2 through will see exit 1
   > on some of the patches it used to let pass: the ones that break a test the
   > baseline passes, in a suite that was already red.
+- **`import pkg` no longer makes the tests under `pkg/` product code.** Since
+  3.0.11 any import of a package made every test module below it count as
+  source, so in a layout like sympy's every test module did (651 of them in one
+  checkout): they were mutated as product, and since 4.0.1 an edit to any of
+  them went to a person. Now only a test package the product reaches as a whole
+  (`import tests`, `from pkg import tests`, `pkg.tests` named from `import pkg`)
+  does that; a test module the product imports by name still counts, as since
+  3.0.6. In those layouts an edited test is judged with the baseline's copy
+  again, which can turn an `INCONCLUSIVE` into a `BLOCK`.
 - **The full suite runs to the end.** Its run passes `--maxfail=0` after the
   project's own options, so a project's `-x` or `--maxfail` no longer stops it
   at the first failure.
