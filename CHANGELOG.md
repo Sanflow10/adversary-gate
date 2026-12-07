@@ -77,6 +77,13 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
   happened proves nothing. It stays `INCONCLUSIVE` and now says why, and that a
   new test function, in a file of its own or appended to this one, proves the
   fix where an edit to an old test's cases cannot.
+- **A mutant stopped at the CPU-time limit counts as a kill only with proven
+  room.** The unmutated claims now run first under a third of `--cpu-seconds`;
+  only if they pass there does a mutant run that a signal stopped count as a
+  kill. Otherwise the claims run again under the operator's limits and such a
+  mutant is not counted. The room was read off the wall clock, and CPU time is
+  not a run's own: on a loaded machine the same work costs more of it.
+  `mutation.reference_run.signal_counts_as_kill` records which applied.
 - **A run stopped at its CPU-time limit says so.** The soft and hard limits
   were equal, so the kernel sent SIGKILL and the answer read "unexpected exit
   code -9", the same as the system running out of memory. The hard limit is

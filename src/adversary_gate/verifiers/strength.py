@@ -1858,22 +1858,22 @@ def measure_mutation_score(
                 shutil.rmtree(tree)
                 shutil.copytree(source, tree)
 
-        def _run(directory: Path = work):
+        def _run(directory: Path = work, cpu: Optional[int] = cpu_seconds):
             if twin is None:
-                return _run_in(directory, targets)
+                return _run_in(directory, targets, cpu)
             # Each claim against the copy of its test file that judged it: a
             # failure on either side is the mutant noticed.
-            runs = [_run_in(twin, list(oracle_targets or ()))]
+            runs = [_run_in(twin, list(oracle_targets or ()), cpu)]
             if targets:
-                runs.insert(0, _run_in(directory, targets))
+                runs.insert(0, _run_in(directory, targets, cpu))
             failed = [r for r in runs if r.exit_code == PYTEST_TESTS_FAILED]
             odd = [r for r in runs if r.exit_code != PYTEST_OK]
             return (failed or odd or runs)[0]
 
-        def _run_in(directory: Path, targets: Optional[Sequence[str]]):
+        def _run_in(directory: Path, targets: Optional[Sequence[str]], cpu: Optional[int] = cpu_seconds):
             return run_test(
                 directory, test_path, test_id,
-                timeout_seconds=timeout_seconds, cpu_seconds=cpu_seconds,
+                timeout_seconds=timeout_seconds, cpu_seconds=cpu,
                 mem_bytes=mem_bytes, processes=processes, targets=targets,
                 **dict(run_kwargs or {}),
             )
@@ -1893,9 +1893,21 @@ def measure_mutation_score(
         # counted as kills, a slow run would read as a perfect score).
         # The reference runs with or without a time limit: it is what every
         # mutant is judged against, not only the yardstick for hangs (UX-4).
+        # The reference runs first under a third of --cpu-seconds: passing
+        # there is the kernel's word that it used less (4.1.0). Stopped by a
+        # signal there, it runs again under the operator's limits, and a mutant
+        # stopped by a signal is not a kill. Under 3 s there is no third to
+        # prove, so no room either.
+        tight = cpu_seconds // 3 if cpu_seconds else None
         started = time.monotonic()
         _fresh(work)
-        reference = _run()
+        reference = _run(cpu=tight) if tight else _run()
+        cpu_room = not cpu_seconds or bool(tight)
+        if tight and reference.exit_code < 0 and not reference.timed_out:
+            cpu_room = False
+            started = time.monotonic()
+            _fresh(work)
+            reference = _run()
         elapsed = time.monotonic() - started
         reference_passed = reference.exit_code == PYTEST_OK
         reference_fast = bool(timeout_seconds) and reference_passed and elapsed < timeout_seconds / 3
@@ -1918,11 +1930,13 @@ def measure_mutation_score(
                 f"the claims did not pass on the unmutated patch (exit {reference.exit_code}): "
                 "a mutant that fails the same way is not a kill, so suite strength is not measured",
             )
-        # A run killed by a signal *other* than the wall clock (the CPU-time
-        # limit, mostly) does not depend on what else the machine was doing --
-        # CPU time is the process's own -- unless the reference itself came
-        # close to that limit. A wall-clock kill under load does depend on it.
-        cpu_room = not cpu_seconds or elapsed < cpu_seconds / 3
+        # A run killed by a signal (the CPU-time limit, mostly) counts as a
+        # kill only with that room, proven above. CPU time is not the
+        # process's own: on a loaded machine the same work costs more of it.
+        # Read off the wall clock, a reference at 6.5 s of a 10 s limit had
+        # room, and load during the mutants made every one a kill: a wrong
+        # MERGE (4.1.0). In doubt, the mutant does not count.
+        detail["reference_run"]["signal_counts_as_kill"] = reference_fast and cpu_room
 
         # AG-046: the claims on a copy whose only difference is a comment after
         # each line the patch wrote. The code does exactly the same, so a claim
@@ -2112,7 +2126,7 @@ def measure_mutation_score(
                 counted += 1
                 killed += 1
                 entry["result"] = "killed"
-            elif reference_fast and (outcome.timed_out or code < 0):
+            elif reference_fast and (outcome.timed_out or (code < 0 and cpu_room)):
                 # The unmutated claims finish well inside the limit; this
                 # mutant made them never finish. That is a detection.
                 counted += 1
