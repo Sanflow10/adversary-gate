@@ -84,6 +84,8 @@ _TREE_SKIP = frozenset({".git", "__pycache__", ".pytest_cache", "node_modules"})
 
 #: ``test_add[1-2]`` -> ``test_add``: a parametrised id names one function.
 _PARAMS = re.compile(r"\[.*\]$")
+#: pytest's usage error: what it exits with when a node id names nothing.
+_PYTEST_USAGE = 4
 
 
 def _defines_test(test_file: Path, test_id: str) -> Optional[bool]:
@@ -662,6 +664,22 @@ class Gate:
                     f"judged by the baseline's version of {claim.test_path} and its test "
                     f"files (the patch rewrote {', '.join(changed)}): {verdict.reason}"
                 )
+                run = verdict.outcome_run
+                if (_PARAMS.search(claim.test_id) and run is not None
+                        and set(run.baseline_exit_codes) == {_PYTEST_USAGE}):
+                    # Never ran on the baseline (UNVERIFIED), the function is
+                    # there and pytest found no node: a case the
+                    # patch added to a parametrize list the baseline had. It
+                    # read as "a run that never happened" and named nothing to
+                    # do (requests-5414, SWE-bench, 4.1.0).
+                    verdict.reason += (
+                        f". The baseline's copy defines {_PARAMS.sub('', claim.test_id)} but "
+                        "has no case with that id: a case added to the parametrize list of a "
+                        "test the baseline already had is an edit to that test, which the "
+                        "baseline cannot judge. To prove the fix with it, put the case in a "
+                        "new test function, in a file of its own or appended to this one; "
+                        "otherwise a person reviews the edit"
+                    )
                 if verdict.outcome is Outcome.REFUTED:
                     # AG-038: a fix that changes behaviour on purpose, and edits
                     # the old test to match, is blocked here exactly like a bug

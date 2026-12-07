@@ -71,6 +71,12 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
   and the changed lines no mutant broke. It is data only: `human_review`
   (`small_change`), which the Action's `small-change: review` passes, is still
   set only when the small sample is the one gap.
+- **A claim on a case added to an old parametrize list says what to do.** The
+  baseline's copy of the test is the oracle and has no case with that id, so
+  pytest exits 4 on both sides; the answer said only that a run that never
+  happened proves nothing. It stays `INCONCLUSIVE` and now says why, and that a
+  new test function, in a file of its own or appended to this one, proves the
+  fix where an edit to an old test's cases cannot.
 - **The full suite runs to the end.** Its run passes `--maxfail=0` after the
   project's own options, so a project's `-x` or `--maxfail` no longer stops it
   at the first failure.
