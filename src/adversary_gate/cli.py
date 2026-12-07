@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import argparse
 import ast
+import contextlib
+import dataclasses
 import hashlib
 import json
 import os
@@ -343,6 +345,23 @@ def _only_appends_tests(baseline: Path, patch: Path, rel: str) -> bool:
         and node.name.startswith("test") and node.name not in known
         for node in added.body
     ) and len({node.name for node in added.body}) == len(added.body)
+
+
+#: What a time or CPU limit leaves: the wall clock (-1), SIGXCPU, SIGKILL.
+_LIMIT_CODES = frozenset({-1, -24, -9})
+
+
+def _limit_codes(verdict: GateVerdict) -> Dict[str, List[int]]:
+    run = verdict.outcome_run
+    return {"baseline": list(run.baseline_exit_codes) if run else [],
+            "patch": list(run.patch_exit_codes) if run else []}
+
+
+def _stopped_by_a_limit(verdict: GateVerdict) -> bool:
+    """Unverified because a run hit a time or CPU limit (4.1.0); memory does not change with load."""
+    codes = _limit_codes(verdict)
+    return (verdict.outcome is Outcome.UNVERIFIED
+            and bool(_LIMIT_CODES & {*codes["baseline"], *codes["patch"]}))
 
 
 def _suite_kept(compared) -> bool:
@@ -1620,6 +1639,39 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
             )
             for claim in claims
         ]
+        # A claim a time or CPU limit stopped while other runs shared the
+        # machine -- the other side, or the full suite beside the claims --
+        # runs once more, alone (4.1.0, pylint-6903: the same work costs more
+        # CPU time under load). Both attempts are recorded; stopped by a limit
+        # again, it stays unverified. Once, never in a loop.
+        # (--serial-sides runs neither the sides nor the suite beside the claims.)
+        retry = [i for i, v in enumerate(verdicts) if _stopped_by_a_limit(v)] if not args.serial_sides else []
+        if retry:
+            if suite_future is not None:
+                with contextlib.suppress(Exception):  # raised again where it is read
+                    suite_future.result()
+            alone = Gate(criteria, AggressionLevel(args.aggression), args.max_rounds,
+                         config=dataclasses.replace(config, serial_sides=True), evidence_log=log)
+            reruns = []
+            for i in retry:
+                first = verdicts[i]
+                verdicts[i] = alone.verify_claim(
+                    first.claim, claim_trees["baseline"], claim_trees["patch"],
+                    changed_paths=sorted({*args.changed_path, *(diff_paths or [])}),
+                    require_network_isolation=args.require_network_isolation,
+                    run_kwargs={"command": args.test_command, **run_options},
+                    file_limits={
+                        "timeout_seconds": args.full_suite_timeout,
+                        "cpu_seconds": args.full_suite_cpu_seconds,
+                        "mem_bytes": args.full_suite_memory,
+                    },
+                    scans=scans,
+                    **limits,
+                )
+                reruns.append({"test": f"{first.claim.test_path}::{first.claim.test_id}",
+                               "first": _limit_codes(first), "alone": _limit_codes(verdicts[i]),
+                               "outcome_alone": verdicts[i].outcome.value})
+            execution["claims_rerun_alone"] = reruns
         all_verified = bool(verdicts) and all(v.outcome is Outcome.VERIFIED for v in verdicts)
         # The evidence log can sit inside a tree (the Action's default,
         # ``evidence.jsonl``, is in the workspace it judges as the patch), and

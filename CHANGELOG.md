@@ -99,6 +99,15 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
   `human_review_test_edit` step. `execution.added_tests_only_a_loader_reaches`
   lists the files. A test's data file, with no such loader beside it, is left
   alone.
+- **A claim a time or CPU limit stopped under contention runs once more,
+  alone.** The two sides of a claim and the full suite run at once, and the
+  same work costs more CPU time under that load: a claim that took 7 s of CPU
+  alone was stopped at a 10 s limit every time, and the answer was
+  `INCONCLUSIVE` for nothing. Such a claim now runs again, once, with nothing
+  beside it; `execution.claims_rerun_alone` records both attempts, and stopped
+  again it stays unverified. A hang on the patch side against a baseline that
+  finished is still `BLOCK` and is not run again; neither is a run the memory
+  limit stopped, nor anything under `--serial-sides`.
 - **A run stopped at its CPU-time limit says so.** The soft and hard limits
   were equal, so the kernel sent SIGKILL and the answer read "unexpected exit
   code -9", the same as the system running out of memory. The hard limit is
