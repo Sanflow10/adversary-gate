@@ -84,6 +84,13 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
   mutant is not counted. The room was read off the wall clock, and CPU time is
   not a run's own: on a loaded machine the same work costs more of it.
   `mutation.reference_run.signal_counts_as_kill` records which applied.
+- **A changed configuration or data file no test can be shown to read goes to
+  a person.** It is not executed as Python, so it never has a covered line,
+  and a minority of such lines was diluted by the coverage floor: a wrong
+  value in one, beside well-tested code, merged. Now an answer that would be
+  `MERGE` with such a file in the diff coverage is `INCONCLUSIVE`, and
+  `execution.unmeasured_changed_files` lists them. Documents are not counted,
+  as before; a Python line no test ran is still the floor's and the mutants'.
 - **A module added under a test path that only a computed name reaches goes
   to a person.** When the patch adds a Python module under a test path that
   defines no test and that nothing names (no import, no written-out loader
