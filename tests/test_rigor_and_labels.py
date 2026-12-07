@@ -960,6 +960,35 @@ class TestTheStrengthShortfallSaysWhich(unittest.TestCase):
                 self.assertIn("calc.py:1", shortfall["unbroken_lines"])
                 self.assertEqual(self._review_step(payload, code), (EXIT_INCONCLUSIVE, "review-required=false\n"))
 
+    def test_the_action_reads_human_review_never_the_shortfall(self):
+        """Only human_review.kind == "small_change", with exit 2, passes the step."""
+        unmeasured = {"decision": "inconclusive", "human_review": None,
+                      "suite_strength_shortfall": {"kind": "unmeasured"}}
+        # Everything measured and too few mutants, but another gap (coverage,
+        # a red suite, an unjudged test) kept human_review unset.
+        small_with_a_gap = {"decision": "inconclusive", "human_review": None,
+                            "suite_strength_shortfall": {"kind": "small_sample"}}
+        small = {"decision": "inconclusive", "human_review": {"kind": "small_change"},
+                 "suite_strength_shortfall": {"kind": "small_sample"}}
+        self.assertEqual(self._review_step(unmeasured, 2), (2, "review-required=false\n"))
+        self.assertEqual(self._review_step(small_with_a_gap, 2), (2, "review-required=false\n"))
+        self.assertEqual(self._review_step(small, 2), (0, "review-required=true\n"))
+
+    def test_a_survivor_explains_the_bound_before_an_unbroken_line(self):
+        # A survivor and a def line no mutant broke: the survivor is why the
+        # bound is under the floor; the line is still listed.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _tree(root, 5)
+            for side in ("baseline", "patch"):
+                (root / side / "test_calc.py").write_text(TESTS.replace("    assert mod(7, 3) == 1\n", ""))
+            self._patch(root, (root / "patch" / "calc.py").read_text().replace("def add(a, b):", "def add(b, a):"))
+            _, payload = _cli(root)
+            shortfall = payload["suite_strength_shortfall"]
+            self.assertEqual(shortfall["kind"], "survivors", shortfall)
+            self.assertIn("calc.py:1", shortfall["unbroken_lines"])
+            self.assertIsNone(payload["human_review"])
+
     def test_the_action_passes_only_the_small_sample(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
