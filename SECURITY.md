@@ -82,6 +82,13 @@ them produces a `MERGE` it should not:
   normalises the code's structure before comparing it can tell a mutant from
   the patch without running either. Mutation testing assumes the claims test
   behaviour; the copy narrows how far a claim that does not can go.
+- **A claim can special-case the patch's own output.** A test that returns
+  early when it sees the value the patched code gives
+  (`if total(20, 3) == 115: return`) passes on the patch and on the baseline
+  and fails on every mutant, since each gives another value: the score reads
+  as a strong test. Printing a pytest summary line and ending the process is
+  the same thing in more steps. No runner can tell a test from one that only
+  looks like it; review new tests that branch on the value they assert.
 - **Only pytest and `--test-command` are executed.** There is no mutation
   adapter yet, so non-Python stacks cannot reach `MERGE` at all — that is a
   missing feature, not a bypass.
