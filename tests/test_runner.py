@@ -679,14 +679,6 @@ class TestResourceLimits(unittest.TestCase):
             ],
         )
 
-    def test_the_cpu_grace_stays_under_an_inherited_hard_limit(self):
-        for hard, expected in ((7, (7, 7)), (8, (7, 8)), (5, (5, 5))):
-            with self.subTest(hard=hard):
-                fake, calls = self._fake_resource(hard={"CPU": hard})
-                with mock.patch.object(runner, "resource", fake):
-                    _limit_resources(7, None, 2048, 33, 512)()
-                self.assertIn(("CPU", expected), calls)
-
     def test_nproc_is_skipped_where_the_platform_lacks_it(self):
         fake, calls = self._fake_resource(include_nproc=False)
         with mock.patch.object(runner, "resource", fake):

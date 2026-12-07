@@ -4,7 +4,8 @@
 every module under it product code, judged as source. An edit to such a
 module goes to a person, like an edit to any baseline test; without the import
 the baseline's test judges the patch as before. Since 4.1.0 ``import pkg``
-alone does not do this (TestTheProductImportsItsOwnPackage).
+alone does not do this
+(tests/test_product_imports_its_own_package.py).
 """
 
 from __future__ import annotations
@@ -37,7 +38,6 @@ NEW = ("from pkg.calc import price\nfrom pkg.tests.test_calc import test_tax\n\n
        "    assert price(5) == 5\n\n\ndef test_tax_again():\n    test_tax()\n")
 CLAIMS = ["pkg/tests/test_new.py::test_bulk", "pkg/tests/test_new.py::test_tax_again"]
 IMPORTS = "import pkg.tests\n\n\ndef main():\n    return pkg.tests\n"
-OWN = "import pkg\n\n\ndef main():\n    return pkg\n"
 PLAIN = "def main():\n    return 0\n"
 
 
@@ -92,15 +92,6 @@ class TestAnEditedTestTheProductImports(unittest.TestCase):
         # patch's file, it proves the fix (4.0.0 found no such test: exit 4).
         bulk = next(c for c in payload["claims"] if c["test_id"] == "test_bulk")
         self.assertEqual(bulk["classification"], "fixed", bulk["reason"])
-
-
-
-class TestTheProductImportsItsOwnPackage(unittest.TestCase):
-    """``import pkg`` loads pkg's own modules, not its tests (4.1.0)."""
-
-    def test_the_baseline_test_judges_a_rewritten_assertion(self):
-        code, payload = _gate(OWN, BROKEN, BENT)
-        self.assertEqual(code, EXIT_BLOCK, payload["reason"])
 
 
 if __name__ == "__main__":
