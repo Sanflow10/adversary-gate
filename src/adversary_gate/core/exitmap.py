@@ -63,4 +63,9 @@ def describe(exit_code: int) -> str:
         3: "internal error (harness crashed)",
         4: "usage error (missing file or node id)",
         5: "no tests collected",
+        # A run's CPU-time limit (--cpu-seconds, --full-suite-cpu-seconds):
+        # SIGXCPU at the soft limit (4.1.0). SIGKILL is the hard one, a second
+        # later, or the system's out-of-memory killer.
+        -24: "killed at the CPU-time limit (SIGXCPU)",
+        -9: "killed (SIGKILL)",
     }.get(exit_code, f"unexpected exit code {exit_code}")

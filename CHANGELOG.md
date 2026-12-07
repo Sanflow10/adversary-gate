@@ -77,6 +77,13 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
   happened proves nothing. It stays `INCONCLUSIVE` and now says why, and that a
   new test function, in a file of its own or appended to this one, proves the
   fix where an edit to an old test's cases cannot.
+- **A run stopped at its CPU-time limit says so.** The soft and hard limits
+  were equal, so the kernel sent SIGKILL and the answer read "unexpected exit
+  code -9", the same as the system running out of memory. The hard limit is
+  now a second above the soft one: the run gets SIGXCPU and exits -24, the
+  reason says "killed at the CPU-time limit" and `next_steps` names
+  `--cpu-seconds`. A loaded machine makes the same work cost more CPU time;
+  the step says to rerun on a quiet one before raising the limit.
 - **The full suite runs to the end.** Its run passes `--maxfail=0` after the
   project's own options, so a project's `-x` or `--maxfail` no longer stops it
   at the first failure.

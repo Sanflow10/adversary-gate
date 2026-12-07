@@ -419,10 +419,11 @@ def _reason(decision, verdicts, decisive, full_codes, args, *, coverage_ratio=No
             return (
                 f"the full suite was killed on both sides ({_name(base_code)} on the "
                 f"baseline, {_name(patch_code)} on the patch). Name the limit that applies: "
-                f"--full-suite-timeout ({args.full_suite_timeout}) and "
-                f"--full-suite-cpu-seconds ({args.full_suite_cpu_seconds}) stop a run with "
-                f"SIGKILL or SIGXCPU; --full-suite-memory ({args.full_suite_memory}) stops it "
-                "with SIGABRT or SIGSEGV. The collateral check did not run."
+                f"--full-suite-cpu-seconds ({args.full_suite_cpu_seconds}) stops a run with "
+                f"SIGXCPU, and SIGKILL a second later; --full-suite-timeout "
+                f"({args.full_suite_timeout}) is a timeout, not a signal; "
+                f"--full-suite-memory ({args.full_suite_memory}) stops it with SIGABRT or "
+                "SIGSEGV, and the system out of memory with SIGKILL. The collateral check did not run."
             )
         if base_code == patch_code and base_code in (2, 3, 4):
             return (
@@ -559,10 +560,15 @@ def _next_steps(decision, verdicts, full_codes, args, *, coverage_ratio, mutatio
                               "why": "a run of this claim died with SIGABRT or SIGSEGV: that is the "
                                      "address-space limit, not a timeout; on Android/Termux use "
                                      "--memory none"})
-            if codes & {-9, -24}:
+            if -24 in codes:
+                steps.append({"action": "raise_limit", "flags": ["--cpu-seconds"],
+                              "why": "a run of this claim was stopped at the CPU-time limit "
+                                     "(SIGXCPU); a loaded machine makes the same work cost more "
+                                     "CPU time, so rerun on a quiet one before raising it"})
+            if -9 in codes:
                 steps.append({"action": "raise_limit", "flags": ["--timeout", "--cpu-seconds"],
-                              "why": "a run of this claim was killed by SIGKILL or SIGXCPU: a "
-                                     "wall-clock or CPU limit"})
+                              "why": "a run of this claim was killed by SIGKILL: the CPU limit's "
+                                     "hard end, or the system out of memory"})
     if full_codes is not None and not any(v.outcome is Outcome.REFUTED for v in verdicts):
         base_code, patch_code = full_codes
         if suite_compared is not None:
