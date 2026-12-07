@@ -1655,7 +1655,7 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
             reruns = []
             for i in retry:
                 first = verdicts[i]
-                verdicts[i] = alone.verify_claim(
+                again = alone.verify_claim(
                     first.claim, claim_trees["baseline"], claim_trees["patch"],
                     changed_paths=sorted({*args.changed_path, *(diff_paths or [])}),
                     require_network_isolation=args.require_network_isolation,
@@ -1668,9 +1668,26 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                     scans=scans,
                     **limits,
                 )
+                # The patch side stopped under load and passed alone: the
+                # second run is a diagnosis, not a second chance. The first
+                # stop stands; the operator decides on --serial-sides or a
+                # higher limit, which the policy records. A baseline side that
+                # stopped gives the patch no chance it did not have.
+                patch_stopped = bool(_LIMIT_CODES & set(_limit_codes(first)["patch"]))
+                if patch_stopped and again.outcome is not Outcome.REFUTED:
+                    first.reason += (
+                        f". The patch side was stopped at a time or CPU limit while other runs "
+                        f"shared the machine; run again alone, the claim was "
+                        f"{again.outcome.value}: the result depends on the load, so it is not a "
+                        "pass. Rerun with --serial-sides or a higher limit"
+                    )
+                    verdicts[i] = first
+                else:
+                    verdicts[i] = again
                 reruns.append({"test": f"{first.claim.test_path}::{first.claim.test_id}",
-                               "first": _limit_codes(first), "alone": _limit_codes(verdicts[i]),
-                               "outcome_alone": verdicts[i].outcome.value})
+                               "first": _limit_codes(first), "alone": _limit_codes(again),
+                               "outcome_alone": again.outcome.value,
+                               "kept": "first" if verdicts[i] is first else "alone"})
             execution["claims_rerun_alone"] = reruns
         all_verified = bool(verdicts) and all(v.outcome is Outcome.VERIFIED for v in verdicts)
         # The evidence log can sit inside a tree (the Action's default,

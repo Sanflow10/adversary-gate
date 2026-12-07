@@ -28,7 +28,7 @@ from adversary_gate.sandbox.runner import SandboxResult  # noqa: E402
 TEST = "from calc import f\n\n\ndef test_f():\n    assert f(2) == 4\n"
 
 
-def _run(code: int, stopped: int, *flags: str, side: str = "patch"):
+def _run(code: int, stopped: int, *flags: str, side: str = "patch", patch_code: str = "x * 2"):
     """The first ``stopped`` runs on ``side`` end with ``code``; the rest run."""
     real = gate_module.run_test
     seen = {side: 0}
@@ -44,7 +44,8 @@ def _run(code: int, stopped: int, *flags: str, side: str = "patch"):
         root = Path(directory)
         for tree in ("baseline", "patch"):
             (root / tree).mkdir()
-            (root / tree / "calc.py").write_text("def f(x):\n    return x * 2\n")
+            body = patch_code if tree == "patch" else "x * 2"
+            (root / tree / "calc.py").write_text(f"def f(x):\n    return {body}\n")
             (root / tree / "test_calc.py").write_text(TEST)
         out = io.StringIO()
         with mock.patch.object(gate_module, "run_test", side_effect=fake), \
@@ -57,21 +58,37 @@ def _run(code: int, stopped: int, *flags: str, side: str = "patch"):
 
 
 class TestAClaimStoppedByALimitUnderContention(unittest.TestCase):
-    def test_it_runs_again_alone_and_both_attempts_are_recorded(self):
-        _, payload = _run(-24, 3)
-        self.assertEqual(payload["claims"][0]["outcome"], "verified", payload["reason"])
+    def test_the_patch_side_passing_alone_is_a_diagnosis_not_a_pass(self):
+        code, payload = _run(-24, 3)
+        self.assertEqual(code, EXIT_INCONCLUSIVE, payload["reason"])
+        self.assertEqual(payload["claims"][0]["outcome"], "unverified")
+        self.assertIn("depends on the load", payload["reason"])
+        self.assertIn("--serial-sides", payload["reason"])
         rerun = payload["execution"]["claims_rerun_alone"]
+        self.assertEqual(rerun[0]["kept"], "first")
         self.assertEqual(len(rerun), 1)
         self.assertEqual(rerun[0]["first"]["patch"], [-24, -24, -24])
         self.assertEqual(rerun[0]["alone"]["patch"], [0, 0, 0])
         self.assertEqual(rerun[0]["outcome_alone"], "verified")
 
     def test_every_limit_code_is_rerun(self):
-        for code, side in ((-9, "patch"), (-1, "baseline")):
+        for code, side, outcome in ((-9, "patch", "unverified"), (-1, "baseline", "verified")):
             with self.subTest(code=code, side=side):
                 _, payload = _run(code, 3, side=side)
-                self.assertEqual(payload["claims"][0]["outcome"], "verified", payload["reason"])
+                self.assertEqual(payload["claims"][0]["outcome"], outcome, payload["reason"])
                 self.assertEqual(payload["execution"]["claims_rerun_alone"][0]["first"][side], [code] * 3)
+
+    def test_a_refutation_alone_stands(self):
+        # Stopped under load, then failing alone: evidence, not a pass.
+        _, payload = _run(-24, 3, patch_code="x * 3")
+        self.assertEqual(payload["decision"], "block", payload["reason"])
+        self.assertEqual(payload["execution"]["claims_rerun_alone"][0]["kept"], "alone")
+
+    def test_only_the_baseline_side_stopped_the_alone_run_stands(self):
+        # The patch was clean the first time: no second chance for it.
+        _, payload = _run(-24, 3, side="baseline")
+        self.assertEqual(payload["claims"][0]["outcome"], "verified", payload["reason"])
+        self.assertEqual(payload["execution"]["claims_rerun_alone"][0]["kept"], "alone")
 
     def test_stopped_again_it_stays_unverified(self):
         code, payload = _run(-24, 6)
