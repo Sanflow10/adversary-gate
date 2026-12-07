@@ -93,11 +93,13 @@ them produces a `MERGE` it should not:
   adapter yet, so non-Python stacks cannot reach `MERGE` at all — that is a
   missing feature, not a bypass.
 - **`--diff` and `--coverage-json` are the operator's.** The gate parses them
-  and records their SHA-256, but nothing shows the coverage report came from a
-  real run: a caller that writes its own can say lines ran that never did. The
-  Action's `base-sha` mode and the MCP server make both files themselves. Where
-  an agent can call the CLI and write those files, let one of those two make
-  them instead.
+  and records their SHA-256; the coverage report is written from inside the
+  run it describes. From 4.1.0 a changed Python line counts as covered only if
+  the gate's own probe, in the neutral copy, also saw it run while the claims
+  ran, so the report alone covers nothing. The probe shows that a line ran
+  during the claims, not that they check its result: a claim that runs the
+  line and decides by reading the code is the case of the claim that
+  recognises the measurement, above.
 - **A product module disguised under a test path is caught by its imports.**
   From `3.0.6`, a Python module that wears a test's name (`test_*`/`*_test.py`,
   or a `tests` directory) but that the code under test imports is judged as

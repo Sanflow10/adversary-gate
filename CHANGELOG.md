@@ -77,6 +77,18 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
   happened proves nothing. It stays `INCONCLUSIVE` and now says why, and that a
   new test function, in a file of its own or appended to this one, proves the
   fix where an edit to an old test's cases cannot.
+- **A changed line counts as covered only if the gate saw it run.** The
+  probes the neutral copy already puts beside every line the patch wrote now
+  also record, once per process, that they ran while the claims ran on that
+  copy. A changed line counts as covered only if the coverage report says it
+  ran and its probe did: the report is written from inside the run it
+  describes, the probe is the gate's own record. The probe shows execution
+  during the claims, not that they check the result. A changed line that only
+  other tests run, with no mutant on it, now counts as uncovered. With
+  `--mutation-max 0` no neutral copy runs, so no Python line is covered; add
+  `--coverage-floor 0` to measure neither. A probe that cannot write its
+  record fails the neutral copy, and nothing is measured.
+  `mutation.canary.witnessed` and `diff_coverage.witnessed_by_probe` record it.
 - **A mutant stopped at the CPU-time limit counts as a kill only with proven
   room.** The unmutated claims now run first under a third of `--cpu-seconds`;
   only if they pass there does a mutant run that a signal stopped count as a

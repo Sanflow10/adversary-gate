@@ -537,7 +537,8 @@ def _uncovered(args) -> Dict[str, List[int]]:
     try:
         diff_text = Path(args.diff).read_text(encoding="utf-8", errors="replace")
         payload = json.loads(Path(args.coverage_json).read_text(encoding="utf-8"))
-        return uncovered_lines(diff_text, payload, source_root=Path(args.patch))
+        return uncovered_lines(diff_text, payload, source_root=Path(args.patch),
+                               witnessed=getattr(args, "witnessed", None))
     except (OSError, ValueError):
         return {}
 
@@ -736,7 +737,8 @@ def _resolve_coverage(args: argparse.Namespace):
         cov_bytes = cov_path.read_bytes()
         payload = json.loads(cov_bytes.decode("utf-8"))
         measured = covered_diff_ratio(diff_bytes.decode("utf-8", "replace"), payload,
-                                      source_root=Path(args.patch))
+                                      source_root=Path(args.patch),
+                                      witnessed=getattr(args, "witnessed", None))
         detail: Dict[str, Any] = {
             "source": "computed",
             "ratio": None if measured.ratio is None else round(measured.ratio, 6),
@@ -2055,6 +2057,17 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                                 )
         mutation_seconds = time.monotonic() - started
 
+        # 4.1.0: a changed line is covered when coverage.py says it ran *and*
+        # the gate's own probe saw it run while the claims ran on the neutral
+        # copy. The report is written from inside the run it describes. With no
+        # neutral copy run, a line is covered by nothing -- unless the strength
+        # is already unmeasured, which keeps its own reason.
+        if coverage_source == "computed":
+            witnessed = ((mutation_detail or {}).get("canary") or {}).get("witnessed")
+            if witnessed is not None or not strength_unverified:
+                args.witnessed = witnessed or {}
+                coverage_ratio, coverage_source, coverage_detail = _resolve_coverage(args)
+                coverage_detail["witnessed_by_probe"] = witnessed is not None
         decision = gate.decide(
             verdicts,
             args.rounds_used,

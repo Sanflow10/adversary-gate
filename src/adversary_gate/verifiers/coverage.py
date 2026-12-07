@@ -10,7 +10,7 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping
+from typing import Iterable, Mapping
 
 from adversary_gate.verifiers.testpaths import is_test_rel, production_imported_tests
 
@@ -407,8 +407,13 @@ def _statement_starts(source_root: Path | None, filename: str) -> dict[int, int]
     return starts
 
 
-def _judge(diff_text: str, coverage_json: Path | Mapping, source_root: Path | None):
+def _judge(diff_text: str, coverage_json: Path | Mapping, source_root: Path | None,
+           witnessed: Mapping[str, Iterable[int]] | None = None):
     """The changed source lines of each file, and which of them ran."""
+    # ``witnessed``: the changed rows whose probe ran while the claims ran on
+    # the neutral copy (4.1.0). When given, a line counts as run only if
+    # coverage.py says so *and* its probe did: the report is written from
+    # inside the run it describes, and the probe is the gate's own record.
     changed = validate_diff(diff_text)
     payload = (
         json.loads(Path(coverage_json).read_text())
@@ -440,24 +445,28 @@ def _judge(diff_text: str, coverage_json: Path | Mapping, source_root: Path | No
         # patch that broke ``mul`` there went from INCONCLUSIVE to MERGE. A
         # docstring line counts and is never covered, as before.
         starts = _statement_starts(source_root, filename) or {}
-        judged[filename] = (lines, {row for row in lines
-                                    if row in executed or starts.get(row, row) in executed})
+        ran = {row for row in lines if row in executed or starts.get(row, row) in executed}
+        if witnessed is not None:
+            ran &= set(witnessed.get(filename, ()))
+        judged[filename] = (lines, ran)
     return changed, judged, excluded_lines, excluded_files, excluded_docs
 
 
 def uncovered_lines(diff_text: str, coverage_json: Path | Mapping, *,
-                    source_root: Path | None = None) -> dict[str, list[int]]:
+                    source_root: Path | None = None,
+                    witnessed: Mapping[str, Iterable[int]] | None = None) -> dict[str, list[int]]:
     """The changed source lines the ratio counts against the patch, by file."""
-    _, judged, *_ = _judge(diff_text, coverage_json, source_root)
+    _, judged, *_ = _judge(diff_text, coverage_json, source_root, witnessed)
     return {name: sorted(lines - covered) for name, (lines, covered) in sorted(judged.items())
             if lines - covered}
 
 
 def covered_diff_ratio(diff_text: str, coverage_json: Path | Mapping, *,
-                       source_root: Path | None = None) -> DiffCoverage:
+                       source_root: Path | None = None,
+                       witnessed: Mapping[str, Iterable[int]] | None = None) -> DiffCoverage:
     """``source_root`` is the patch's tree, read to judge a statement's second line (E)."""
     changed, judged, excluded_lines, excluded_files, excluded_docs = _judge(
-        diff_text, coverage_json, source_root
+        diff_text, coverage_json, source_root, witnessed
     )
     total = sum(len(lines) for lines, _ in judged.values())
     covered = sum(len(ran) for _, ran in judged.values())
