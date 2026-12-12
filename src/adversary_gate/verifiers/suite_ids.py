@@ -36,12 +36,13 @@ _COLLECTED = re.compile(r"^=* ?(?:(?P<count>\d+)(?:/\d+)? tests? collected|no te
 COLLECT_ARGS = ("--collect-only",)
 
 #: The short summary's letters for a suite run: the skips and the xfails, the
-#: two the count of skips adds up, and the failures and errors, which are
-#: compared test by test (4.1.0). ``-r`` takes the last value given, so a
+#: two the count of skips adds up. ``-r`` takes the last value given, so a
 #: project's own ``-ra`` is replaced, in a run whose output only the gate reads.
-#: ``--maxfail=0`` comes after the project's options and undoes its ``-x``: a
-#: suite that stopped at a failure the baseline already had never ran the test
-#: the patch broke.
+SKIP_REPORT_ARGS = ("-rsx",)
+#: The whole suite's: the failures and errors too, compared test by test
+#: (4.1.0). ``--maxfail=0`` comes after the project's options and undoes its
+#: ``-x``: a suite that stopped at a failure the baseline already had never ran
+#: the test the patch broke.
 SUITE_REPORT_ARGS = ("-rsxfE", "--maxfail=0")
 
 #: ``FAILED tests/test_a.py::test_x - message`` and ``ERROR ...``, one line per
@@ -94,18 +95,16 @@ def failing_ids(stdout: str, collected: AbstractSet[str]) -> Optional[FrozenSet[
     if not counts:
         return None
     # pytest prints its own count line last; a test can only print earlier.
-    totals: Dict[str, int] = {}
-    for number, outcome in _OUTCOME.findall(counts[-1]):
-        key = "error" if outcome.startswith("error") else outcome
-        totals[key] = totals.get(key, 0) + int(number)
+    # ``1 error`` or ``2 errors``; the other outcomes have no plural.
+    totals = {outcome.rstrip("s"): int(number) for number, outcome in _OUTCOME.findall(counts[-1])}
     if sum(totals.values()) < len(collected):
         return None
-    headers = [index for index, line in enumerate(lines) if _SUMMARY_HEADER.match(line)]
+    starts = [index + 1 for index, line in enumerate(lines) if _SUMMARY_HEADER.match(line)]
     seen = {"FAILED": 0, "ERROR": 0}
     ids = set()
     # A line that names no collected test is left out of ``seen``, so the
     # count line disagrees and the run is not read.
-    for line in lines[headers[-1] + 1:] if headers else ():
+    for line in lines[max(starts, default=len(lines)):]:
         result = _RESULT_LINE.match(line)
         rest = result.group("rest") if result else ""
         named = [test for test in collected if rest == test or rest.startswith(test + " - ")]

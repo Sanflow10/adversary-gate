@@ -39,7 +39,7 @@ NEW = ("import pytest\n\nfrom pkg.calc import price\n\n\ndef test_bulk():\n"
 CLAIMS = ["tests/test_new.py::test_bulk"]
 
 
-def _gate(calc: str, *, extra_base=None, extra_patch=None):
+def _gate(calc: str, *flags: str, extra_base=None, extra_patch=None):
     base = {"pkg/__init__.py": "", "pkg/calc.py": CALC, "tests/__init__.py": "",
             "tests/test_calc.py": OLD, "tests/test_legacy.py": LEGACY, **(extra_base or {})}
     patch = {**base, "pkg/calc.py": calc, "tests/test_new.py": NEW, **(extra_patch or {})}
@@ -58,7 +58,7 @@ def _gate(calc: str, *, extra_base=None, extra_patch=None):
             {"files": {rel: {"executed_lines": lines} for rel, lines in executed.items()}}))
         argv = ["--baseline", str(root / "baseline"), "--patch", str(root / "patch"),
                 "--diff", str(root / "change.diff"), "--coverage-json", str(root / "cov.json"),
-                "--full-suite-path", "tests", "--sandbox", "auto"]
+                "--full-suite-path", "tests", "--sandbox", "auto", *flags]
         for claim in CLAIMS:
             argv += ["--claim", claim]
         out = io.StringIO()
@@ -85,11 +85,38 @@ class TestARedSuiteComparedTestByTest(unittest.TestCase):
         self.assertEqual(payload["execution"]["full_suite_compared"]["new"], [])
 
     def test_a_test_that_passed_on_the_baseline_and_fails_now_blocks(self):
-        code, payload = _gate(BROKEN)
+        # Beside what would send a MERGE to a person: a module only a loader
+        # reaches, and a configuration file. A block stays a block.
+        code, payload = _gate(BROKEN, extra_base={"config.json": '{"rate": 1}\n'}, extra_patch={
+            "config.json": '{"rate": 2}\n', "tests/rates.py": "SHIPPING = 50\n",
+            "pkg/loader.py": "import importlib\n\n\ndef load(name):\n"
+                             "    return importlib.import_module('tests.' + name)\n"})
         self.assertEqual(code, EXIT_BLOCK, payload["reason"])
         self.assertIn("tests/test_calc.py::test_tax", payload["reason"])
         self.assertEqual(payload["execution"]["full_suite_compared"]["new"],
                          ["tests/test_calc.py::test_tax"])
+
+    def test_a_patch_that_touches_no_test_is_compared_too(self):
+        # No copy of the baseline's tests to run apart, and nothing beside the
+        # suite: the one run of it is what is read.
+        code, payload = _gate(BROKEN, "--serial-sides", "--mutation-max", "0",
+                              extra_base={"tests/test_new.py": NEW})
+        self.assertEqual(code, EXIT_BLOCK, payload["reason"])
+        self.assertFalse(payload["execution"]["full_suite_alongside"])
+        self.assertEqual(payload["execution"]["full_suite_compared"]["new"],
+                         ["tests/test_calc.py::test_tax"])
+        # And beside the claims, where it runs in a copy.
+        code, payload = _gate(BROKEN, "--mutation-max", "0", extra_base={"tests/test_new.py": NEW})
+        self.assertEqual(code, EXIT_BLOCK, payload["reason"])
+        self.assertTrue(payload["execution"]["full_suite_alongside"])
+
+    def test_a_suite_the_operator_runs_by_command_is_not_compared(self):
+        # Its output is not the gate's own run of pytest, however alike.
+        code, payload = _gate(FIXED, "--full-suite-command", f"{sys.executable} -m pytest -rfE tests",
+                              "--mutation-max", "0")
+        self.assertEqual(payload["full_suite_exit_codes"], [1, 1])
+        self.assertNotIn("full_suite_compared", payload["execution"])
+        self.assertNotEqual(code, EXIT_MERGE, payload["reason"])
 
     def test_a_project_that_stops_at_the_first_failure_still_runs_the_rest(self):
         # ``-x`` stopped both sides at test_legacy, which sorts before

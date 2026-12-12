@@ -202,13 +202,10 @@ def production_imported_tests(root: Optional[Path]) -> "frozenset[str]":
         packages_seen.add(dotted)
         for rel, mod in candidates.items():
             names = {mod, *aliases[rel]} | ({mod[4:]} if mod.startswith("src/") else set())
-            for name in names:
-                if name.startswith(dotted + "/"):
-                    # Each name is a tail of the path: the package it names.
-                    package = mod[: len(mod) - len(name) + len(dotted)]
-                    if _test_package(package):
-                        imported.add(rel)
-                        break
+            # Each name is a tail of the path: the slice is the package it names.
+            if any(name.startswith(dotted + "/")
+                   and _test_package(mod[: len(mod) - len(name) + len(dotted)]) for name in names):
+                imported.add(rel)
 
     # To a fixed point: a test-named module the product imports is product,
     # so what it imports is reached by production too. Until 3.0.8 only the
@@ -253,7 +250,7 @@ def production_imported_tests(root: Optional[Path]) -> "frozenset[str]":
                 if any(alias.name == "*" for alias in node.names):
                     record_package(prefix)
                 for alias in node.names:
-                    named = "/".join([prefix, alias.name]) if prefix else alias.name
+                    named = f"{prefix}/{alias.name}".strip("/")
                     record(named)
                     # ``from pkg import tests``: a test package, imported whole.
                     record_package(named)
@@ -313,43 +310,41 @@ def _defines_a_test(tree: ast.AST) -> bool:
     )
 
 
+def _loader_arguments(tree: ast.AST) -> list:
+    """The first argument of each call in ``tree`` to a loader."""
+    return [node.args[0] for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and node.args
+            and getattr(node.func, "attr", getattr(node.func, "id", "")) in _LOADERS]
+
+
+def _written_out(node: ast.AST) -> str:
+    """The string a literal holds, or ``""``: of all nodes, only a literal's ``value`` is a string."""
+    value = getattr(node, "value", None)
+    return value if isinstance(value, str) else ""
+
+
 def _loads_by_computed_name(tree: ast.AST) -> bool:
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and node.args:
-            func = node.func
-            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-            first = node.args[0]
-            if name in _LOADERS and not (isinstance(first, ast.Constant) and isinstance(first.value, str)):
-                return True
-    return False
+    return any(not _written_out(first) for first in _loader_arguments(tree))
 
 
 def _names_imported(rel: str, tree: ast.AST) -> set:
     """The modules ``tree`` names, as ``/`` paths: imports and loaders' written-out names."""
     pkg = rel.split("/")[:-1]
-    names = set()
+    names = {_written_out(first) for first in _loader_arguments(tree)}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            names.update(alias.name.replace(".", "/") for alias in node.names)
+            names.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
-            mod = (node.module or "").replace(".", "/")
+            mod = node.module or ""
             if node.level:
-                up = node.level - 1
-                mod = "/".join([*(pkg[: len(pkg) - up] if up <= len(pkg) else []), *([mod] if mod else [])])
+                # An import from above the top package fails: it names nothing there.
+                mod = ".".join([*pkg[: max(len(pkg) - node.level + 1, 0)], mod]).strip(".")
             names.add(mod)
-            names.update(f"{mod}/{alias.name}" if mod else alias.name for alias in node.names)
-        elif isinstance(node, ast.Call) and node.args:
-            func = node.func
-            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-            first = node.args[0]
-            if name in _LOADERS and isinstance(first, ast.Constant) and isinstance(first.value, str):
-                names.add(first.value.replace(".", "/"))
+            names.update(f"{mod}.{alias.name}" for alias in node.names)
         elif isinstance(node, ast.Assign) and any(
-                isinstance(t, ast.Name) and t.id == "pytest_plugins" for t in node.targets):
-            for sub in ast.walk(node.value):
-                if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
-                    names.add(sub.value.replace(".", "/"))
-    return {name.strip("/") for name in names if name}
+                getattr(target, "id", "") == "pytest_plugins" for target in node.targets):
+            names.update(_written_out(sub) for sub in ast.walk(node.value))
+    return {name.strip(".").replace(".", "/") for name in names}
 
 
 def added_tests_only_a_loader_reaches(baseline_dir: Path, patch_dir: Path) -> List[str]:
@@ -382,9 +377,9 @@ def added_tests_only_a_loader_reaches(baseline_dir: Path, patch_dir: Path) -> Li
                 or _declared(rel) or trees[rel] is None or _defines_a_test(trees[rel])):
             continue
         mod = _module_path(rel)
-        spellings = {mod, *(mod[len(r) + 1:] for r in roots if mod.startswith(r + "/"))}
-        if mod.startswith("src/"):
-            spellings.add(mod[4:])
+        # Under a src/ layout the module is imported without the "src/".
+        spellings = {mod, mod.removeprefix("src/"),
+                     *(mod[len(r) + 1:] for r in roots if mod.startswith(r + "/"))}
         if not spellings & named:
             found.append(rel)
     return found

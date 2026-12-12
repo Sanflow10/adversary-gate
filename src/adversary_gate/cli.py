@@ -27,7 +27,7 @@ import tempfile
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple
+from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
 from adversary_gate import __version__
 from adversary_gate.core.exitmap import PYTEST_NO_TESTS, PYTEST_OK, PYTEST_TESTS_FAILED
@@ -57,7 +57,7 @@ from adversary_gate.verifiers.coverage import (
 )
 from adversary_gate.verifiers.discovery import discover_claims
 from adversary_gate.verifiers.suite_ids import (
-    COLLECT_ARGS, SUITE_REPORT_ARGS, collected_ids, failing_ids, skip_sites, skipped_more,
+    COLLECT_ARGS, SKIP_REPORT_ARGS, SUITE_REPORT_ARGS, collected_ids, failing_ids, skip_sites, skipped_more,
 )
 from adversary_gate.verifiers.strength import (
     DEFAULT_CONFIDENCE,
@@ -1322,6 +1322,81 @@ def _suite_failures(on_patch, on_baseline) -> Optional[Dict[str, List[str]]]:
     }
 
 
+def _compare_red_suites(attempt, base_full, ids_on_baseline, *, patch_ids, again, baseline_again):
+    """A suite red on both sides, read test by test: (compared, the attempt judged, what is unsettled)."""
+    # ``attempt`` is what ``_patch_suite`` returns: the patch's run, the
+    # oracle's exit code, the output and the collected ids of the baseline's
+    # tests on the patch's code, and the run of the patch's own tests when that
+    # is another one. ``again`` runs it once more with nothing beside it, and
+    # is None when nothing was beside it. (None, _, None): it cannot be read.
+    def runs(tried):
+        whole, oracle_code, output, ids, own = tried
+        if own is None:
+            return [(output, ids, whole.exit_code)]
+        return [(output, ids, oracle_code), (own.stdout, patch_ids(), own.exit_code)]
+
+    on_baseline = [(base_full.stdout, ids_on_baseline, base_full.exit_code)]
+    compared = _suite_failures(runs(attempt), on_baseline)
+    if compared is None:
+        return None, attempt, None
+    if compared["new"]:
+        if again is None:
+            return compared, attempt, None
+        # It ran alongside the mutants: a test that failed under that load may
+        # be a limit. Again, alone; new failures that do not come back are not
+        # a pass either.
+        first_new = compared["new"]
+        attempt = again()
+        compared = _suite_failures(runs(attempt), on_baseline)
+        if compared is not None and compared["new"]:
+            return compared, attempt, None
+        return None, attempt, (
+            f"the full suite already fails on the baseline; on the patch's code "
+            f"{len(first_new)} of the tests that pass there failed while it "
+            f"ran alongside the mutants ({', '.join(first_new[:5])}) and not "
+            "when run again alone: a time limit under load, or a flaky test; "
+            "re-run with --serial-sides"
+        )
+    # Nothing new against one baseline run: a second, so a test counts as
+    # failing there only if it failed in both. One that failed once is flaky,
+    # and no proof either way.
+    second = baseline_again()
+    compared = _suite_failures(runs(attempt), [*on_baseline, (second.stdout, ids_on_baseline, second.exit_code)])
+    flaky = (compared or {}).get("flaky")
+    if not flaky:
+        return compared, attempt, None
+    return compared, attempt, (
+        f"the full suite already fails on the baseline, and {len(flaky)} test(s) that fail "
+        f"on the patch's code failed in only one of two baseline runs ({', '.join(flaky[:5])}): "
+        "flaky, so nothing shows whether the patch broke them"
+    )
+
+
+def _skips_more(on_patch: str, on_baseline: str, patch_sites, baseline_sites) -> Optional[str]:
+    """What to say when the baseline's tests skip more on the patch's code; None when they do not."""
+    more = skipped_more(patch_sites, baseline_sites) if None not in (patch_sites, baseline_sites) else []
+    skipped, before = _skipped(on_patch), _skipped(on_baseline)
+    # Places that add up to both counts: more skipped means more at some
+    # place, so the counts alone only decide when a side's places are unread.
+    if not more and skipped <= before:
+        return None
+    return (
+        "the full suite already fails on the baseline and nothing new fails on the patch's "
+        f"code, but the baseline's tests skip {skipped} there and {before} on the baseline"
+        + "".join(f", more at {place}" for place in more[:5])
+        + ": a test outside the claims stopped running, so nothing shows the patch kept what it checked"
+    )
+
+
+def _probed_coverage(mutation, strength_unverified: bool) -> Tuple[bool, bool, Mapping]:
+    """Whether to count coverage again by the probes, whether they ran, and the rows they saw."""
+    # With no neutral copy run, a line is covered by nothing -- unless the
+    # strength is already unmeasured, which keeps its own reason.
+    rows = (mutation.get("canary") or {}).get("witnessed")
+    ran = rows is not None
+    return ran or not strength_unverified, ran, rows or {}
+
+
 def _main(argv: Optional[Sequence[str]] = None) -> int:
     # What runs in the background (the full suite) and where: always waited
     # for and removed before returning, an exception halfway included.
@@ -1683,7 +1758,6 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                         f"{again.outcome.value}: the result depends on the load, so it is not a "
                         "pass. Rerun with --serial-sides or a higher limit"
                     )
-                    verdicts[i] = first
                 else:
                     verdicts[i] = again
                 reruns.append({"test": f"{first.claim.test_path}::{first.claim.test_id}",
@@ -1972,102 +2046,45 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                 # passed there; one the baseline fails too says nothing. Only
                 # when pytest ran the suite here, both sides finished it, and
                 # every line of the short summary names a collected test.
-                if (full_codes is not None and not full_command and ids_on_baseline is not None
-                        and tuple(full_codes) == (PYTEST_TESTS_FAILED, PYTEST_TESTS_FAILED)):
+                if full_codes == (PYTEST_TESTS_FAILED, PYTEST_TESTS_FAILED) and not full_command:
 
-                    def _red(output: str, ids, own: Optional[SandboxResult], whole: SandboxResult,
-                             oracle_code: Optional[int]):
-                        # The baseline's tests on the patch's code: the oracle
-                        # run, or the patch's own when there is no oracle tree.
-                        if own is None:
-                            return [(output, ids, whole.exit_code)]
-                        return [(output, ids, oracle_code),
-                                (own.stdout, _collected(Path(args.patch)), own.exit_code)]
+                    def _again_alone() -> tuple:
+                        attempt = _patch_suite_alone()
+                        execution["full_suite_rerun_alone"] = attempt[0].exit_code
+                        return attempt
 
-                    on_patch = _red(skip_output, ids_on_patch, own_run, patch_full, oracle_full_code)
-                    on_baseline = [(base_full.stdout, ids_on_baseline, base_full.exit_code)]
-                    compared = _suite_failures(on_patch, on_baseline)
-                    if compared is not None and compared["new"] and suite_future is not None:
-                        # Alongside the mutants, as above: a test that failed
-                        # under that load may be a limit. Again, alone; new
-                        # failures that do not come back are not a pass either.
-                        first_new = compared["new"]
-                        again, again_oracle, again_output, again_ids, again_own = _patch_suite_alone()
-                        execution["full_suite_rerun_alone"] = again.exit_code
-                        retried = _suite_failures(
-                            _red(again_output, again_ids, again_own, again, again_oracle), on_baseline)
-                        if retried is not None and retried["new"]:
-                            compared, skip_output = retried, again_output
-                        else:
-                            compared = None
-                            full_codes = None
-                            oracle_full_code = again_oracle
-                            suite_unsettled = (
-                                f"the full suite already fails on the baseline; on the patch's code "
-                                f"{len(first_new)} of the tests that pass there failed while it "
-                                f"ran alongside the mutants ({', '.join(first_new[:5])}) and not "
-                                "when run again alone: a time limit under load, or a flaky test; "
-                                "re-run with --serial-sides"
-                            )
-                    if compared is not None and not compared["new"]:
-                        # Nothing new against one baseline run: a second, so a
-                        # test counts as failing there only if it failed in both.
-                        # One that failed once is flaky, and no proof either way.
-                        base_again = _full_run(Path(args.baseline))
-                        on_baseline.append((base_again.stdout, ids_on_baseline, base_again.exit_code))
-                        compared = _suite_failures(on_patch, on_baseline)
-                    if compared is not None:
-                        suite_compared = compared
+                    suite_compared, attempt, suite_unsettled = _compare_red_suites(
+                        (patch_full, oracle_full_code, skip_output, ids_on_patch, own_run),
+                        base_full, ids_on_baseline,
+                        patch_ids=lambda: _collected(Path(args.patch)),
+                        again=None if suite_future is None else _again_alone,
+                        baseline_again=lambda: _full_run(Path(args.baseline)),
+                    )
+                    oracle_full_code = attempt[1]
+                    if suite_compared is not None:
                         execution["full_suite_compared"] = {
-                            "failing_on_baseline": len(compared["failing_on_baseline"]),
-                            "failing_on_patch": len(compared["failing_on_patch"]),
-                            "new": compared["new"][:20],
-                            "flaky": compared["flaky"][:20],
-                            "fixed": compared["fixed"][:20],
+                            "failing_on_baseline": len(suite_compared["failing_on_baseline"]),
+                            "failing_on_patch": len(suite_compared["failing_on_patch"]),
+                            "new": suite_compared["new"][:20],
+                            "flaky": suite_compared["flaky"][:20],
+                            "fixed": suite_compared["fixed"][:20],
                         }
-                        if compared["flaky"] and not compared["new"]:
-                            suite_unsettled = (
-                                f"the full suite already fails on the baseline, and "
-                                f"{len(compared['flaky'])} test(s) that fail on the patch's code "
-                                f"failed in only one of two baseline runs "
-                                f"({', '.join(compared['flaky'][:5])}): flaky, so nothing shows "
-                                "whether the patch broke them"
-                            )
-                        if not compared["new"]:
-                            # As for a suite that passes on the patch: a test
-                            # that skips itself there stopped running.
-                            sites_on_patch = _sites(skip_output)
-                            sites_on_baseline = _sites(base_full.stdout)
-                            more = (
-                                skipped_more(sites_on_patch, sites_on_baseline)
-                                if sites_on_patch is not None and sites_on_baseline is not None
-                                else None
-                            )
-                            skipped_on_patch = _skipped(skip_output)
-                            skipped_on_baseline = _skipped(base_full.stdout)
-                            if more or (more is None and skipped_on_patch > skipped_on_baseline):
-                                suite_skips = (
-                                    f"the full suite already fails on the baseline and nothing "
-                                    f"new fails on the patch's code, but the baseline's tests "
-                                    f"skip {skipped_on_patch} there and {skipped_on_baseline} on "
-                                    "the baseline"
-                                    + (f", more at {', '.join(more[:5])}" if more else "")
-                                    + ": a test outside the claims stopped running, so nothing "
-                                    "shows the patch kept what it checked"
-                                )
+                        # As for a suite that passes on the patch: a test that
+                        # skips itself there stopped running.
+                        suite_skips = _skips_more(attempt[2], base_full.stdout,
+                                                  _sites(attempt[2]), _sites(base_full.stdout))
+                    elif suite_unsettled:
+                        full_codes = None
         mutation_seconds = time.monotonic() - started
 
         # 4.1.0: a changed line is covered when coverage.py says it ran *and*
         # the gate's own probe saw it run while the claims ran on the neutral
-        # copy. The report is written from inside the run it describes. With no
-        # neutral copy run, a line is covered by nothing -- unless the strength
-        # is already unmeasured, which keeps its own reason.
-        if coverage_source == "computed":
-            witnessed = ((mutation_detail or {}).get("canary") or {}).get("witnessed")
-            if witnessed is not None or not strength_unverified:
-                args.witnessed = witnessed or {}
-                coverage_ratio, coverage_source, coverage_detail = _resolve_coverage(args)
-                coverage_detail["witnessed_by_probe"] = witnessed is not None
+        # copy. The report is written from inside the run it describes.
+        recount, by_probe, rows = _probed_coverage(mutation_detail, strength_unverified)
+        if coverage_source == "computed" and recount:
+            args.witnessed = rows
+            coverage_ratio, coverage_source, coverage_detail = _resolve_coverage(args)
+            coverage_detail["witnessed_by_probe"] = by_probe
         decision = gate.decide(
             verdicts,
             args.rounds_used,
@@ -2117,7 +2134,7 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                 # Without the test files the patch added: see suite_oracle_tree.
                 tree = suite_oracle_tree(Path(args.baseline), Path(args.patch), Path(scratch))
                 ran = run_test(
-                    tree, "", targets=rewritten_runnable, pytest_args=SUITE_REPORT_ARGS,
+                    tree, "", targets=rewritten_runnable, pytest_args=SKIP_REPORT_ARGS,
                     require_network_isolation=args.require_network_isolation,
                     **run_options, **full_limits,
                 )
@@ -2134,7 +2151,7 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
             # once the patch drops what it looks for is a test the patch removed.
             if on_patch != PYTEST_OK or skipped_on_patch:
                 ran = run_test(
-                    Path(args.baseline), "", targets=deselected, pytest_args=SUITE_REPORT_ARGS,
+                    Path(args.baseline), "", targets=deselected, pytest_args=SKIP_REPORT_ARGS,
                     require_network_isolation=args.require_network_isolation,
                     **run_options, **full_limits,
                 )
@@ -2214,9 +2231,8 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
         # 4.1.0: a module the patch added under a test path that only a
         # computed name reaches, from a source module the patch changed. It
         # can run as product and was judged as an added test file: nothing.
-        loaded_only = (added_tests_only_a_loader_reaches(Path(args.baseline), Path(args.patch))
-                       if decision is Decision.MERGE else [])
-        if loaded_only:
+        if decision is Decision.MERGE and (loaded_only := added_tests_only_a_loader_reaches(
+                Path(args.baseline), Path(args.patch))):
             execution["added_tests_only_a_loader_reaches"] = loaded_only[:20]
             decision = Decision.INCONCLUSIVE
             unjudged_action = "human_review_test_edit"
@@ -2263,9 +2279,8 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
         # wrong value in one merged beside well-tested code. A person reviews
         # it, until something can witness that a test read the file.
         # After the files that act outside the tests, whose reason names more.
-        unmeasured = (sorted(name for name in _uncovered(args) if not name.endswith(".py"))
-                      if decision is Decision.MERGE else [])
-        if unmeasured:
+        if decision is Decision.MERGE and (unmeasured := sorted(
+                name for name in _uncovered(args) if not name.endswith(".py"))):
             execution["unmeasured_changed_files"] = unmeasured[:20]
             decision = Decision.INCONCLUSIVE
             unjudged_action = "see_reason"

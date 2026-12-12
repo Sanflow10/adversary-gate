@@ -63,6 +63,7 @@ class TestAnUnmeasuredConfigurationChange(unittest.TestCase):
         self.assertEqual(payload["execution"]["unmeasured_changed_files"], ["config.json"])
         self.assertIn("config.json", payload["reason"])
         self.assertIsNone(payload["human_review"])
+        self.assertIn(("see_reason", []), [(s["action"], s.get("flags")) for s in payload["next_steps"]])
         self.assertGreaterEqual(payload["diff_coverage_ratio"], 0.80)  # the floor alone let it through
 
     def test_a_document_is_not_counted(self):

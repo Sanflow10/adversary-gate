@@ -91,6 +91,53 @@ class TestACpuKillCountsOnlyWithProvenRoom(unittest.TestCase):
         self.assertEqual(calls[0], 2)
         self.assertFalse(detail["reference_run"]["signal_counts_as_kill"])
 
+    def _first_runs(self, first, *, cpu, timeout=30.0, delay=0.0):
+        """``first`` is the reference's first result; every later run passes."""
+        import time
+
+        calls = []
+
+        def fake_run(*_args, **kwargs):
+            calls.append(kwargs.get("cpu_seconds"))
+            if len(calls) == 1:
+                time.sleep(delay)
+                return first
+            return SandboxResult(0, "1 passed in 1.00s", "", False)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for side, src in (("baseline", self.BASE), ("patch", self.PATCH)):
+                (root / side).mkdir()
+                (root / side / "calc.py").write_text(src)
+                (root / side / "test_calc.py").write_text("def test_count():\n    pass\n")
+            with mock.patch("adversary_gate.verifiers.strength.run_test", side_effect=fake_run):
+                _, detail = measure_mutation_score(
+                    root / "baseline", root / "patch", "test_calc.py",
+                    max_mutants=2, timeout_seconds=timeout, cpu_seconds=cpu)
+        return calls, detail
+
+    def test_with_no_cpu_limit_there_is_always_room(self):
+        calls, detail = self._first_runs(SandboxResult(0, "1 passed", "", False), cpu=None)
+        self.assertEqual(set(calls), {None})
+        self.assertTrue(detail["reference_run"]["signal_counts_as_kill"])
+
+    def test_a_reference_at_the_wall_clock_is_not_run_again(self):
+        calls, detail = self._first_runs(SandboxResult(-1, "", "", True), cpu=30)
+        self.assertEqual(calls, [10])
+        self.assertFalse(detail["measured"])
+
+    def test_a_reference_that_fails_is_not_run_again(self):
+        calls, detail = self._first_runs(SandboxResult(1, "1 failed", "", False), cpu=30)
+        self.assertEqual(calls, [10])
+        self.assertFalse(detail["measured"])
+
+    def test_the_second_try_is_timed_on_its_own(self):
+        # The first try's time is not the reference's: 2 s there, under a
+        # third of 4.5 s alone.
+        _, detail = self._first_runs(SandboxResult(-24, "", "", False), cpu=30, timeout=4.5, delay=2.0)
+        self.assertLess(detail["reference_run"]["seconds"], 1.5)
+        self.assertTrue(detail["reference_run"]["hang_counts_as_kill"])
+
 
 if __name__ == "__main__":
     unittest.main()

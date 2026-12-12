@@ -14,6 +14,8 @@ import io
 import json
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -21,6 +23,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+import adversary_gate.cli as cli_module  # noqa: E402
 import adversary_gate.core.gate as gate_module  # noqa: E402
 from adversary_gate.cli import EXIT_INCONCLUSIVE, main  # noqa: E402
 from adversary_gate.sandbox.runner import SandboxResult  # noqa: E402
@@ -114,6 +117,46 @@ class TestAClaimStoppedByALimitUnderContention(unittest.TestCase):
         _, payload = _run(-11, 3)
         self.assertEqual(payload["claims"][0]["outcome"], "unverified")
         self.assertNotIn("claims_rerun_alone", payload["execution"])
+
+    def test_alone_means_nothing_beside_it(self):
+        # What is running, and what each run of the second attempt found beside it.
+        lock, running, beside = threading.Lock(), [], []
+        seen = {"baseline": 0, "patch": 0}
+
+        def during(name, seconds, second_attempt=False):
+            with lock:
+                running.append(name)
+            time.sleep(seconds)
+            with lock:
+                if second_attempt:
+                    beside.append(sorted(running))
+                running.remove(name)
+
+        def claim(directory, *_args, **_kwargs):
+            side = Path(directory).name
+            seen[side] += 1
+            again = seen[side] > 3
+            during(side, 0.1, again)
+            stopped = side == "patch" and not again
+            return SandboxResult(-24 if stopped else 0, "" if stopped else "1 passed in 0.01s\n", "", False)
+
+        def suite(*_args, **_kwargs):
+            during("suite", 1.0)
+            return SandboxResult(0, "1 passed in 0.01s\n", "", False)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for tree in ("baseline", "patch"):
+                (root / tree).mkdir()
+                (root / tree / "calc.py").write_text("def f(x):\n    return x * 2\n")
+                (root / tree / "test_calc.py").write_text(TEST)
+            with mock.patch.object(gate_module, "run_test", side_effect=claim), \
+                    mock.patch.object(cli_module, "run_test", side_effect=suite), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                main(["--baseline", str(root / "baseline"), "--patch", str(root / "patch"),
+                      "--claim", "test_calc.py::test_f", "--coverage-ratio", "1.0",
+                      "--coverage-source", "untrusted", "--mutation-max", "0", "--sandbox", "none"])
+        self.assertEqual(sorted(beside), [["baseline"]] * 3 + [["patch"]] * 3)
 
 
 if __name__ == "__main__":

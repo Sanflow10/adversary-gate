@@ -1912,22 +1912,25 @@ def measure_mutation_score(
                 shutil.rmtree(tree)
                 shutil.copytree(source, tree)
 
-        def _run(directory: Path = work, cpu: Optional[int] = cpu_seconds):
+        def _run(directory: Path = work):
             if twin is None:
-                return _run_in(directory, targets, cpu)
+                return _run_in(directory, targets)
             # Each claim against the copy of its test file that judged it: a
             # failure on either side is the mutant noticed.
-            runs = [_run_in(twin, list(oracle_targets or ()), cpu)]
+            runs = [_run_in(twin, list(oracle_targets or ()))]
             if targets:
-                runs.insert(0, _run_in(directory, targets, cpu))
+                runs.insert(0, _run_in(directory, targets))
             failed = [r for r in runs if r.exit_code == PYTEST_TESTS_FAILED]
             odd = [r for r in runs if r.exit_code != PYTEST_OK]
             return (failed or odd or runs)[0]
 
-        def _run_in(directory: Path, targets: Optional[Sequence[str]], cpu: Optional[int] = cpu_seconds):
+        # The CPU limit of the runs to come: the reference's first is lower.
+        cpu_limit = [cpu_seconds]
+
+        def _run_in(directory: Path, targets: Optional[Sequence[str]]):
             return run_test(
                 directory, test_path, test_id,
-                timeout_seconds=timeout_seconds, cpu_seconds=cpu,
+                timeout_seconds=timeout_seconds, cpu_seconds=cpu_limit[0],
                 mem_bytes=mem_bytes, processes=processes, targets=targets,
                 **dict(run_kwargs or {}),
             )
@@ -1952,11 +1955,13 @@ def measure_mutation_score(
         # signal there, it runs again under the operator's limits, and a mutant
         # stopped by a signal is not a kill. Under 3 s there is no third to
         # prove, so no room either.
-        tight = cpu_seconds // 3 if cpu_seconds else None
+        tight = (cpu_seconds or 0) // 3
+        cpu_room = bool(tight) or not cpu_seconds
+        cpu_limit[0] = tight or cpu_seconds
         started = time.monotonic()
         _fresh(work)
-        reference = _run(cpu=tight) if tight else _run()
-        cpu_room = not cpu_seconds or bool(tight)
+        reference = _run()
+        cpu_limit[0] = cpu_seconds
         if tight and reference.exit_code < 0 and not reference.timed_out:
             cpu_room = False
             started = time.monotonic()
@@ -2033,8 +2038,6 @@ def measure_mutation_score(
                     secrets.randbelow(64))
                 for tree in trees:
                     _write_like(tree / rel, padded, pristine / rel)
-            for tree in trees:
-                (tree / _WITNESS).unlink(missing_ok=True)
             witnessed: Dict[str, set] = {}
             try:
                 probe = _run()

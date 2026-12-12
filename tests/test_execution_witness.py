@@ -97,6 +97,16 @@ class TestTheWitness(unittest.TestCase):
         self.assertNotEqual(code, EXIT_MERGE, payload["reason"])
         self.assertFalse(payload["mutation"]["measured"])
 
+    def test_without_a_witness_the_probe_assigns_zero(self):
+        import adversary_gate.verifiers.strength as strength
+
+        self.assertEqual(strength._probe_line(), f"{strength._PROBE} = 0; del {strength._PROBE}")
+        # Before a simple statement; inside the body, after a header.
+        source = "a = 1\ndef f(x,\n      y):\n    return x\n"
+        lines = strength.canary_source(source, {1, 2}).split("\n")
+        self.assertEqual(lines[0], strength._probe_line())
+        self.assertEqual(lines[4], "    " + strength._probe_line())
+
 
 if __name__ == "__main__":
     unittest.main()
