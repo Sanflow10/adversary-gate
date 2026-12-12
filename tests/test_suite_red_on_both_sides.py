@@ -146,6 +146,17 @@ class TestARedSuiteComparedTestByTest(unittest.TestCase):
         self.assertEqual(code, EXIT_BLOCK, payload["reason"])
         self.assertIn("tests/test_calc.py::test_tax", payload["execution"]["full_suite_compared"]["new"])
 
+    def test_a_rewritten_test_blocks_when_the_rest_of_the_suite_is_green(self):
+        # Nothing red on the baseline: the patch's own tests all pass, and
+        # only the baseline's copy of test_tax says what broke.
+        bent = {"tests/test_calc.py": OLD.replace("tax(3) == 6", "tax(3) == 9")}
+        code, payload = _gate(BROKEN, "--mutation-max", "0", extra_patch=bent,
+                              extra_base={"tests/test_legacy.py": ""})
+        self.assertEqual(code, EXIT_BLOCK, payload["reason"])
+        self.assertEqual(payload["full_suite_exit_codes"], [0, 1])
+        self.assertEqual(payload["full_suite_oracle"]["exit_code"], 1)
+        self.assertNotIn("full_suite_compared", payload["execution"])
+
     def test_a_failing_test_the_patch_added_counts_beside_the_baselines_copy(self):
         # An edited baseline test file makes the gate run the baseline's
         # tests apart, without the files the patch added: the new failing
@@ -162,10 +173,14 @@ class TestARedSuiteComparedTestByTest(unittest.TestCase):
         # on the patch itself, it passes. A limit under load, not the patch.
         loaded = ("from pathlib import Path\n\n\ndef test_under_load():\n"
                   "    assert 'adversary-suite-' not in str(Path(__file__).resolve())\n")
-        code, payload = _little(extra_base={"tests/test_load.py": loaded})
+        # The patch repairs the old failure, so that second run is green, and
+        # it is the one the answer reports.
+        repaired = "from pkg.calc import price\n\n\ndef test_legacy():\n    assert price(3, 2) == 6\n"
+        code, payload = _little(extra_base={"tests/test_load.py": loaded, "tests/test_legacy.py": repaired})
         self.assertEqual(code, EXIT_INCONCLUSIVE, payload["reason"])
         self.assertIn("alongside the mutants", payload["reason"])
-        self.assertEqual(payload["execution"]["full_suite_rerun_alone"], 1)
+        self.assertEqual(payload["execution"]["full_suite_rerun_alone"], 0)
+        self.assertEqual(payload["full_suite_oracle"]["exit_code"], 0)
 
     def test_a_module_that_cannot_be_read_by_id_leaves_it_inconclusive(self):
         # Collection errors kept going: the summary names a file, not a test.

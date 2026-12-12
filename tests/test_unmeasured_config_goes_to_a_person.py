@@ -24,7 +24,7 @@ from adversary_gate.cli import EXIT_INCONCLUSIVE, EXIT_MERGE, main  # noqa: E402
 from test_suite_red_on_both_sides import CALC, FIXED, NEW, OLD, _unified  # noqa: E402
 
 
-def _gate(extra_base: dict, extra_patch: dict, unrun=()):
+def _gate(extra_base: dict, extra_patch: dict, *flags: str, unrun=()):
     base = {"pkg/__init__.py": "", "pkg/calc.py": CALC, "tests/__init__.py": "",
             "tests/test_calc.py": OLD, **extra_base}
     patch = {**base, "pkg/calc.py": FIXED, "tests/test_new.py": NEW, **extra_patch}
@@ -46,7 +46,7 @@ def _gate(extra_base: dict, extra_patch: dict, unrun=()):
             code = main(["--baseline", str(root / "baseline"), "--patch", str(root / "patch"),
                          "--diff", str(root / "change.diff"), "--coverage-json", str(root / "cov.json"),
                          "--claim", "tests/test_new.py::test_bulk", "--full-suite-path", "tests",
-                         "--sandbox", "auto"])
+                         "--sandbox", "auto", *flags])
     return code, json.loads(out.getvalue())
 
 
@@ -65,6 +65,17 @@ class TestAnUnmeasuredConfigurationChange(unittest.TestCase):
         self.assertIsNone(payload["human_review"])
         self.assertIn(("see_reason", []), [(s["action"], s.get("flags")) for s in payload["next_steps"]])
         self.assertGreaterEqual(payload["diff_coverage_ratio"], 0.80)  # the floor alone let it through
+
+    def test_a_file_that_acts_outside_the_tests_is_named_first(self):
+        # Beside a hook the answer names the hook and says what it does. The
+        # two files are two lines in nine: the floor would answer first.
+        hook = ".pre-commit-config.yaml"
+        code, payload = _gate({"config.json": CONFIG},
+                              {"config.json": CONFIG.replace('"shipping": 5', '"shipping": 50'),
+                               hook: "repos: []\n"}, "--coverage-floor", "0")
+        self.assertEqual(code, EXIT_INCONCLUSIVE, payload["reason"])
+        self.assertIn(f"files that act outside the tests ({hook})", payload["reason"])
+        self.assertNotIn("unmeasured_changed_files", payload["execution"])
 
     def test_a_document_is_not_counted(self):
         code, payload = _gate({"README.md": "# pkg\n"}, {"README.md": "# pkg\n\nPrices in bulk.\n"})
