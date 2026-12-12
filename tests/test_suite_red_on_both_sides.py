@@ -37,6 +37,11 @@ NEW = ("import pytest\n\nfrom pkg.calc import price\n\n\ndef test_bulk():\n"
        "    assert price(10, 10) == 90\n    assert price(10, 9) == 90\n    assert price(5) == 5\n"
        "    with pytest.raises(ValueError):\n        price(5, 0)\n")
 CLAIMS = ["tests/test_new.py::test_bulk"]
+# One line and few mutants, with the strength floor off: for the answers the
+# suite decides, where a longer fix only adds runs.
+LITTLE = CALC.replace("def price(n):\n    return n\n", "def price(n, count=1):\n    return n * count\n")
+NEW_LITTLE = ("from pkg.calc import price\n\n\ndef test_bulk():\n"
+              "    assert price(5, 3) == 15\n    assert price(5) == 5\n")
 
 
 def _gate(calc: str, *flags: str, extra_base=None, extra_patch=None):
@@ -67,6 +72,11 @@ def _gate(calc: str, *flags: str, extra_base=None, extra_patch=None):
     return code, json.loads(out.getvalue())
 
 
+def _little(*flags: str, extra_base=None, extra_patch=None):
+    return _gate(LITTLE, "--suite-strength-floor", "0", *flags, extra_base=extra_base,
+                 extra_patch={"tests/test_new.py": NEW_LITTLE, **(extra_patch or {})})
+
+
 class TestARedSuiteComparedTestByTest(unittest.TestCase):
     def test_the_old_failure_alone_lets_a_correct_fix_merge(self):
         code, payload = _gate(FIXED)
@@ -80,14 +90,14 @@ class TestARedSuiteComparedTestByTest(unittest.TestCase):
         # Its captured log has a line that begins with ERROR, above the summary.
         logged = ("import logging\n\n\ndef test_legacy():\n"
                   "    logging.getLogger('app').error('disk full')\n    assert 1 == 2\n")
-        code, payload = _gate(FIXED, extra_base={"tests/test_legacy.py": logged})
+        code, payload = _little(extra_base={"tests/test_legacy.py": logged})
         self.assertEqual(code, EXIT_MERGE, payload["reason"])
         self.assertEqual(payload["execution"]["full_suite_compared"]["new"], [])
 
     def test_a_test_that_passed_on_the_baseline_and_fails_now_blocks(self):
         # Beside what would send a MERGE to a person: a module only a loader
         # reaches, and a configuration file. A block stays a block.
-        code, payload = _gate(BROKEN, extra_base={"config.json": '{"rate": 1}\n'}, extra_patch={
+        code, payload = _gate(BROKEN, "--mutation-max", "0", extra_base={"config.json": '{"rate": 1}\n'}, extra_patch={
             "config.json": '{"rate": 2}\n', "tests/rates.py": "SHIPPING = 50\n",
             "pkg/loader.py": "import importlib\n\n\ndef load(name):\n"
                              "    return importlib.import_module('tests.' + name)\n"})
@@ -103,6 +113,7 @@ class TestARedSuiteComparedTestByTest(unittest.TestCase):
                               extra_base={"tests/test_new.py": NEW})
         self.assertEqual(code, EXIT_BLOCK, payload["reason"])
         self.assertFalse(payload["execution"]["full_suite_alongside"])
+        self.assertNotIn("full_suite_rerun_alone", payload["execution"])
         self.assertEqual(payload["execution"]["full_suite_compared"]["new"],
                          ["tests/test_calc.py::test_tax"])
         # And beside the claims, where it runs in a copy.
@@ -123,7 +134,7 @@ class TestARedSuiteComparedTestByTest(unittest.TestCase):
         # test_tax: the broken test never ran and nothing new failed.
         ini = {"pytest.ini": "[pytest]\naddopts = -x -p no:randomly\n",
                "tests/test_calc.py": OLD, "tests/test_a_legacy.py": LEGACY}
-        code, payload = _gate(BROKEN, extra_base=ini)
+        code, payload = _gate(BROKEN, "--mutation-max", "0", extra_base=ini)
         self.assertEqual(code, EXIT_BLOCK, payload["reason"])
         self.assertIn("tests/test_calc.py::test_tax", payload["execution"]["full_suite_compared"]["new"])
 
@@ -131,7 +142,7 @@ class TestARedSuiteComparedTestByTest(unittest.TestCase):
         # The patch's copy of test_tax agrees with the bug; the baseline's
         # copy, run on the patch's code, does not.
         bent = {"tests/test_calc.py": OLD.replace("tax(3) == 6", "tax(3) == 9")}
-        code, payload = _gate(BROKEN, extra_patch=bent)
+        code, payload = _gate(BROKEN, "--mutation-max", "0", extra_patch=bent)
         self.assertEqual(code, EXIT_BLOCK, payload["reason"])
         self.assertIn("tests/test_calc.py::test_tax", payload["execution"]["full_suite_compared"]["new"])
 
@@ -142,7 +153,7 @@ class TestARedSuiteComparedTestByTest(unittest.TestCase):
         extra = {"tests/test_calc.py": OLD + "\n\ndef test_tax_zero():\n    assert tax(0) == 0\n",
                  "tests/test_extra.py": "from pkg.calc import price\n\n\n"
                                         "def test_extra():\n    assert price(1) == 99\n"}
-        code, payload = _gate(FIXED, extra_patch=extra)
+        code, payload = _gate(FIXED, "--mutation-max", "0", extra_patch=extra)
         self.assertEqual(code, EXIT_BLOCK, payload["reason"])
         self.assertIn("tests/test_extra.py::test_extra", payload["execution"]["full_suite_compared"]["new"])
 
@@ -151,7 +162,7 @@ class TestARedSuiteComparedTestByTest(unittest.TestCase):
         # on the patch itself, it passes. A limit under load, not the patch.
         loaded = ("from pathlib import Path\n\n\ndef test_under_load():\n"
                   "    assert 'adversary-suite-' not in str(Path(__file__).resolve())\n")
-        code, payload = _gate(FIXED, extra_base={"tests/test_load.py": loaded})
+        code, payload = _little(extra_base={"tests/test_load.py": loaded})
         self.assertEqual(code, EXIT_INCONCLUSIVE, payload["reason"])
         self.assertIn("alongside the mutants", payload["reason"])
         self.assertEqual(payload["execution"]["full_suite_rerun_alone"], 1)
@@ -160,8 +171,9 @@ class TestARedSuiteComparedTestByTest(unittest.TestCase):
         # Collection errors kept going: the summary names a file, not a test.
         ini = {"pytest.ini": "[pytest]\naddopts = --continue-on-collection-errors\n",
                "tests/test_broken_import.py": "import no_such_module_anywhere\n"}
-        code, payload = _gate(FIXED, extra_base=ini)
+        code, payload = _little(extra_base=ini)
         self.assertEqual(code, EXIT_INCONCLUSIVE, payload["reason"])
+        self.assertEqual(payload["full_suite_exit_codes"], [1, 1])
         self.assertNotIn("full_suite_compared", payload["execution"])
 
     def test_a_test_that_skips_itself_on_the_patch_is_not_a_merge(self):
@@ -169,7 +181,7 @@ class TestARedSuiteComparedTestByTest(unittest.TestCase):
         guarded = ("import inspect\n\nimport pytest\n\nfrom pkg.calc import price\n\n\n"
                    "@pytest.mark.skipif(len(inspect.signature(price).parameters) > 1, reason='new')\n"
                    "def test_one_argument():\n    assert price(2) == 2\n")
-        code, payload = _gate(FIXED, extra_base={"tests/test_rounding.py": guarded})
+        code, payload = _little(extra_base={"tests/test_rounding.py": guarded})
         self.assertEqual(code, EXIT_INCONCLUSIVE, payload["reason"])
         self.assertIn("skip", payload["reason"])
 
@@ -179,7 +191,7 @@ class TestARedSuiteComparedTestByTest(unittest.TestCase):
         once = ("from pathlib import Path\n\n\ndef test_once():\n"
                 "    mark = Path(__file__).with_name('ran.mark')\n"
                 "    first = not mark.exists()\n    mark.write_text('x')\n    assert not first\n")
-        code, payload = _gate(FIXED, extra_base={"tests/test_once.py": once})
+        code, payload = _little(extra_base={"tests/test_once.py": once})
         self.assertEqual(code, EXIT_INCONCLUSIVE, payload["reason"])
         self.assertIn("tests/test_once.py::test_once",
                       payload["execution"]["full_suite_compared"]["flaky"])

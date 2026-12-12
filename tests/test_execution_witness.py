@@ -85,6 +85,16 @@ class TestTheWitness(unittest.TestCase):
         self.assertEqual(payload["diff_coverage_ratio"], 0.0)
         self.assertFalse(payload["diff_coverage"]["witnessed_by_probe"])
 
+    def test_a_strength_that_was_not_measured_keeps_its_own_reason(self):
+        # Three lines, two mutants allowed: it stops before the neutral copy.
+        # Uncovered for want of a probe would name a test to write; the limit
+        # is what is short.
+        code, payload = _gate(CALLS, "--mutation-max", "2")
+        self.assertNotEqual(code, EXIT_MERGE, payload["reason"])
+        self.assertIn("--mutation-max", payload["reason"])
+        self.assertEqual(payload["diff_coverage_ratio"], 1.0)
+        self.assertNotIn("witnessed_by_probe", payload["diff_coverage"])
+
     def test_with_no_channel_nothing_is_measured(self):
         # The probe cannot write its record: it raises in the code, the claims
         # fail on the neutral copy, and the strength is not measured.
@@ -106,6 +116,47 @@ class TestTheWitness(unittest.TestCase):
         lines = strength.canary_source(source, {1, 2}).split("\n")
         self.assertEqual(lines[0], strength._probe_line())
         self.assertEqual(lines[4], "    " + strength._probe_line())
+
+    def test_a_docstring_alone_keeps_its_place(self):
+        import adversary_gate.verifiers.strength as strength
+
+        lines = strength.canary_source('def f():\n    """Doc."""\n', {1}).split("\n")
+        self.assertTrue(lines[1].startswith('    """Doc."""'), lines)
+        self.assertEqual(lines[2], "    " + strength._probe_line())
+
+    def test_the_rows_that_ran_are_read_back_once(self):
+        import adversary_gate.verifiers.strength as strength
+
+        source = "def f(x,\n      y):\n    return x\n\n\ndef g():\n    return 1\n"
+        with tempfile.TemporaryDirectory() as directory:
+            root, sites = Path(directory), {}
+            (root / "pkg").mkdir()
+            neutral = strength.canary_source(source, {1, 2, 3, 7}, witness="pkg/m.py", sites_out=sites)
+            module = {"__file__": str(root / "pkg" / "m.py")}
+            exec(compile(neutral, "m.py", "exec"), module)  # noqa: S102 -- the gate's own copy
+            self.assertEqual(strength.read_witness(root, {}), {})  # nothing ran yet
+            module["f"](1, 2)
+            module["f"](1, 2)
+            self.assertEqual(len((root / strength._WITNESS).read_text().splitlines()), 1)
+            found = strength.read_witness(root, {("pkg/m.py", index): rows for index, rows in sites.items()})
+            self.assertEqual(found, {"pkg/m.py": {1, 2, 3}})
+            self.assertFalse((root / strength._WITNESS).exists())
+
+    def test_the_measurement_names_the_rows_the_claims_ran(self):
+        from adversary_gate.verifiers.strength import measure_mutation_score
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for side, code in (("baseline", BASE), ("patch", PATCH)):
+                (root / side).mkdir()
+                (root / side / "calc.py").write_text(code)
+                (root / side / "test_calc.py").write_text(
+                    "from calc import fee, net\n\n\ndef test_two():\n"
+                    "    assert fee(10, 2) == 10\n    assert net(10, 2) == 4\n")
+            # Three lines need three mutants: one fewer stops before any run.
+            _, detail = measure_mutation_score(root / "baseline", root / "patch", "test_calc.py", max_mutants=3)
+        self.assertEqual(detail["canary"]["witnessed"], {"calc.py": [6, 10]})
+        self.assertEqual(detail["canary"]["files"], ["calc.py"])
 
 
 if __name__ == "__main__":

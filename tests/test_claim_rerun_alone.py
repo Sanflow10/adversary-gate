@@ -32,8 +32,7 @@ TEST = "from calc import f\n\n\ndef test_f():\n    assert f(2) == 4\n"
 
 
 def _run(code: int, stopped: int, *flags: str, side: str = "patch", patch_code: str = "x * 2"):
-    """The first ``stopped`` runs on ``side`` end with ``code``; the rest run."""
-    real = gate_module.run_test
+    """The first ``stopped`` runs on ``side`` end with ``code``; the rest say what the code does."""
     seen = {side: 0}
 
     def fake(directory, *args, **kwargs):
@@ -41,7 +40,9 @@ def _run(code: int, stopped: int, *flags: str, side: str = "patch", patch_code: 
             seen[side] += 1
             if seen[side] <= stopped:
                 return SandboxResult(code, "", "", code == -1)
-        return real(directory, *args, **kwargs)
+        if Path(directory).name == "patch" and patch_code != "x * 2":
+            return SandboxResult(1, "1 failed in 0.01s\n", "", False)
+        return SandboxResult(0, "1 passed in 0.01s\n", "", False)
 
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)

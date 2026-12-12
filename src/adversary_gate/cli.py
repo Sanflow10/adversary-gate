@@ -2053,14 +2053,14 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                         execution["full_suite_rerun_alone"] = attempt[0].exit_code
                         return attempt
 
-                    suite_compared, attempt, suite_unsettled = _compare_red_suites(
+                    suite_compared, judged_attempt, suite_unsettled = _compare_red_suites(
                         (patch_full, oracle_full_code, skip_output, ids_on_patch, own_run),
                         base_full, ids_on_baseline,
                         patch_ids=lambda: _collected(Path(args.patch)),
                         again=None if suite_future is None else _again_alone,
                         baseline_again=lambda: _full_run(Path(args.baseline)),
                     )
-                    oracle_full_code = attempt[1]
+                    _, oracle_full_code, skip_output, _, _ = judged_attempt
                     if suite_compared is not None:
                         execution["full_suite_compared"] = {
                             "failing_on_baseline": len(suite_compared["failing_on_baseline"]),
@@ -2071,8 +2071,8 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                         }
                         # As for a suite that passes on the patch: a test that
                         # skips itself there stopped running.
-                        suite_skips = _skips_more(attempt[2], base_full.stdout,
-                                                  _sites(attempt[2]), _sites(base_full.stdout))
+                        suite_skips = _skips_more(skip_output, base_full.stdout,
+                                                  _sites(skip_output), _sites(base_full.stdout))
                     elif suite_unsettled:
                         full_codes = None
         mutation_seconds = time.monotonic() - started
