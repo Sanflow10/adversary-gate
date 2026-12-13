@@ -97,6 +97,40 @@ class TestWhatCountsAsNamingIt(unittest.TestCase):
                 self.assertEqual(_found(BASE, {"app.py": LOADER, "tests/rates.py": HELPER,
                                                "tests/conftest.py": line}), ["tests/rates.py"])
 
+    def test_what_a_loader_loads_is_read_where_the_call_says_it(self):
+        # The name some of them take first is the caller's choice; the file is
+        # the second. Written out it names the module, by a path as by a name.
+        calls = {
+            "importlib.import_module(name=n)": True,
+            "importlib.import_module(name='json')": False,
+            "spec_from_file_location('plugin', n)": True,
+            "spec_from_file_location('plugin', location=n)": True,
+            "spec_from_file_location(n, 'setup.py')": False,
+            "SourceFileLoader('plugin', path=n)": True,
+            "imp.load_source('plugin', n)": True,
+            "imp.load_source('plugin', pathname=n)": True,
+            "runpy.run_path(path_name=n)": True,
+            "runpy.run_module(mod_name=n)": True,
+            "runpy.run_module('json', run_name=n)": False,
+            "__import__(*n)": True,
+            # Nothing in the call says which.
+            "importlib.import_module(**n)": True,
+        }
+        for call, computed in calls.items():
+            with self.subTest(call=call):
+                self.assertEqual(_found(BASE, {"app.py": f"def load(n):\n    return {call}\n",
+                                               "tests/rates.py": HELPER}), ["tests/rates.py"] if computed else [])
+        named = LOADER + "\nR = spec_from_file_location('r', 'tests/rates.py')\n"
+        self.assertEqual(_found(BASE, {"app.py": named, "tests/rates.py": HELPER}), [])
+
+    def test_a_virtualenv_in_the_project_is_not_the_patchs(self):
+        # ``uv`` keeps one in ``.venv``: its libraries load by computed names
+        # and ship helpers under ``tests``, and the baseline has none of it.
+        lib = ".venv/lib/python3.12/site-packages/dep/"
+        env = {".venv/pyvenv.cfg": "home = /usr\n", lib + "load.py": LOADER, lib + "tests/helper.py": HELPER}
+        self.assertEqual(_found(BASE, {**env, "app.py": "X = 1\n", "tests/rates.py": HELPER}), [])
+        self.assertEqual(_found(BASE, {**env, "app.py": LOADER, "tests/rates.py": HELPER}), ["tests/rates.py"])
+
     def test_pytest_plugins_in_a_tuple_beside_something_else(self):
         self.assertEqual(_found(BASE, {"app.py": LOADER, "tests/rates.py": HELPER, "tests/conftest.py":
                                        "import os\nos.x = pytest_plugins = ('tests.rates', None)\n"}), [])

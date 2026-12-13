@@ -51,6 +51,17 @@ class TestReachingATestPackageFromAModule(unittest.TestCase):
         self.assertIn("tests/rates.py", _imported({"app.py": app, "tests/__init__.py": "",
                                                    "tests/rates.py": "X = 1\n"}))
 
+    def test_through_a_loader_that_is_told_the_name_or_the_file(self):
+        tree = {"tests/__init__.py": "", "tests/rates.py": "X = 1\n"}
+        for call in ("import_module('tests.rates')", "import_module(name='tests.rates')",
+                     "import_module('tests')", "run_path('tests/rates.py')",
+                     "spec_from_file_location('r', 'tests/rates.py')"):
+            with self.subTest(call=call):
+                self.assertIn("tests/rates.py", _imported({**tree, "app.py": f"M = {call}\n"}))
+        for call in ("import_module('json')", "spec_from_file_location('tests.rates', 'x.py')", "len('tests.rates')"):
+            with self.subTest(call=call):
+                self.assertEqual(_imported({**tree, "app.py": f"M = {call}\n"}), frozenset())
+
     def test_each_package_is_looked_at_once(self):
         # sympy has 651 test modules and names the same packages in every file.
         chain = "import pkg.core.tests\n\n\ndef f():\n    return pkg.core.tests\n"
