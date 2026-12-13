@@ -63,6 +63,13 @@ class TestTheRun(unittest.TestCase):
             with self.subTest(reason=reason):
                 self.assertEqual(self._run(f"pytest.exit({reason}, returncode=0)"), 2)
 
+    def test_the_operators_own_command_keeps_its_exit_code(self):
+        # Not pytest, or not run by the gate: a line of ``!`` is only its output.
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "check.py").write_text("print('1 passed in 0.1s')\nprint('!!! done !!!')\n")
+            ran = run_test(Path(directory), "", "", command=f"{sys.executable} check.py")
+        self.assertEqual((ran.exit_code, ran.stdout.count("!!! done !!!")), (0, 1))
+
     def test_a_run_that_went_on_fails_as_before(self):
         self.assertEqual(self._run("pass"), 1)
 
