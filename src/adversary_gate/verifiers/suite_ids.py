@@ -52,8 +52,6 @@ _RESULT_LINE = re.compile(r"^(?P<kind>FAILED|ERROR) (?P<rest>.+)$")
 #: Where those lines start. Above it, a failing test's captured log has lines
 #: of its own that begin with ``ERROR`` (``ERROR    app:calc.py:3 ...``).
 _SUMMARY_HEADER = re.compile(r"^=+ short test summary info =+$")
-#: What pytest prints when a run ends before every test ran.
-_STOPPED = re.compile(r"^(?:!+ *(?:stopping after|Interrupted|KeyboardInterrupt)|Interrupted: )")
 _OUTCOME = re.compile(r"(\d+) (passed|failed|skipped|xfailed|xpassed|errors?)\b")
 
 #: ``SKIPPED [2] tests/test_a.py:6: reason``: pytest folds the skips by place
@@ -89,7 +87,12 @@ def failing_ids(stdout: str, collected: AbstractSet[str]) -> Optional[FrozenSet[
     # says, or when the run did not reach every collected test: one that
     # stopped early compares as "nothing new failed" without having looked.
     lines = [without_colour(raw).strip() for raw in stdout.splitlines()]
-    if any(_STOPPED.match(line) for line in lines):
+    starts = [index + 1 for index, line in enumerate(lines) if _SUMMARY_HEADER.match(line)]
+    # pytest names what ended a run on a line of ``!``, whatever the reason:
+    # ``stopping after 1 failures``, ``pytest.exit``, a plugin's own words. The
+    # totals alone miss it: a test that fails and then errors in its teardown
+    # counts twice, and made up for one that never ran.
+    if any(line.startswith("!") for line in lines[max(starts, default=0):]):
         return None
     counts = summary_lines(stdout)
     if not counts:
@@ -99,7 +102,6 @@ def failing_ids(stdout: str, collected: AbstractSet[str]) -> Optional[FrozenSet[
     totals = {outcome.rstrip("s"): int(number) for number, outcome in _OUTCOME.findall(counts[-1])}
     if sum(totals.values()) < len(collected):
         return None
-    starts = [index + 1 for index, line in enumerate(lines) if _SUMMARY_HEADER.match(line)]
     seen = {"FAILED": 0, "ERROR": 0}
     ids = set()
     # A line that names no collected test is left out of ``seen``, so the
