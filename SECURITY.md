@@ -105,8 +105,9 @@ them produces a `MERGE` it should not:
   or a `tests` directory) but that the code under test imports is judged as
   source, not reverted to the baseline as a test (before `3.0.6` it was not, a
   fail-open an audit raised). The detection reads imports from the AST, and a
-  name written out as a string in `importlib.import_module` or `__import__` is
-  read too: a module reached only through a name built at run time, or an
+  name or a path written out as a string in a call to a loader
+  (`importlib.import_module`, `__import__`, `runpy.run_path`,
+  `spec_from_file_location` and the like) is read too: a module reached only through a name built at run time, or an
   import path the resolver does not match, is not caught. A test package the
   product reaches as a whole (`import tests`, `from pkg import tests`,
   `pkg.tests` from `import pkg`) makes every module in it source. Importing a

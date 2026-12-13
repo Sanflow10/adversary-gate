@@ -133,6 +133,22 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
 - **The full suite runs to the end.** Its run passes `--maxfail=0` after the
   project's own options, so a project's `-x` or `--maxfail` no longer stops it
   at the first failure.
+- **A run that stopped itself is not a run that passed.** A test, or a plugin,
+  can end the run before its last test and choose the exit code. Exit 0 from
+  such a run is now 2, *interrupted*, wherever the gate runs pytest itself, and
+  its failures are not compared. A suite that stops only on the patch's code is
+  `BLOCK`, as any suite that passes on the baseline and not on the patch. Under
+  `--full-suite-command` the exit code is the operator's command's, as before.
+- **A small change has its other gaps named.** `human_review` with
+  `small_change` says that everything but the size held, and it was given as
+  well when a baseline test had stopped running on the patch's code, or a file
+  no test measures had changed. Such a change is now `INCONCLUSIVE` for that
+  reason, with no `human_review`.
+- **What a loader loads is read where the call says it.** A name given by
+  keyword (`import_module(name="tests.rates")`) and a file given to
+  `run_path` or `spec_from_file_location` count as named when written out, so
+  a module under a test path that the product loads that way is judged as
+  product.
 
 ### Docs
 
