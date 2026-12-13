@@ -2094,6 +2094,16 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
             suite_strength_unverified=strength_unverified,
             full_suite_new_failures=None if suite_compared is None else suite_compared["new"],
         )
+        # A change whose only gap is its size meets every check below as a
+        # MERGE does (4.1.0): the review a person signs says the rest held, and
+        # it was asked for with a test skipped or a configuration file changed
+        # beside it, unnamed. It is never a MERGE: see the end of the checks.
+        small_change = _small_change_review(
+            decision, verdicts, full_codes, args, coverage_ratio=coverage_ratio,
+            mutation=mutation_detail, fix_proven=_summary(verdicts, mutation_detail)["fix_proven"],
+            unjudged=False, suite_compared=suite_compared)
+        if small_change:
+            decision = Decision.MERGE
         # Decision 2 (3.0.9): tests that ran a changed line and were cut by
         # --max-claims are judged by nothing when the full suite is off, and
         # the claims that were kept could MERGE without them.
@@ -2309,6 +2319,10 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                 "copies check was not measured; a person reviews the test change (a new test in a "
                 "file of its own needs no such review)"
             )
+        if small_change and decision is Decision.MERGE:
+            decision = Decision.INCONCLUSIVE
+        elif small_change:
+            small_change = None
 
         policy = _policy(args)
         policy_sha256 = hashlib.sha256(
@@ -2373,10 +2387,7 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
             "claims_total": summary["claims_total"],
             "claims_fixed": summary["claims_fixed"],
             "fix_proven": summary["fix_proven"],
-            "human_review": _small_change_review(
-                decision, verdicts, full_codes, args, coverage_ratio=coverage_ratio,
-                mutation=mutation_detail, fix_proven=summary["fix_proven"],
-                unjudged=bool(unjudged_reason), suite_compared=suite_compared),
+            "human_review": small_change,
             "claims": [_verdict_record(v) for v in verdicts],
             # None means "not measured", never "perfect".
             "suite_strength": strength,
