@@ -27,7 +27,7 @@ import tempfile
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
 
 from adversary_gate import __version__
 from adversary_gate.core.exitmap import PYTEST_NO_TESTS, PYTEST_OK, PYTEST_TESTS_FAILED
@@ -808,6 +808,13 @@ def _aggression(value: str) -> str:
             "use 'normal' or 'nuclear'"
         )
     return value
+
+
+def _diff_rows(args: argparse.Namespace) -> Optional[Dict[str, Set[int]]]:
+    """The rows ``--diff`` counts as changed, by file: the ones coverage judges."""
+    if not args.diff:
+        return None
+    return validate_diff(Path(args.diff).read_text(encoding="utf-8", errors="replace"))
 
 
 def _diff_paths(args: argparse.Namespace) -> Optional[List[str]]:
@@ -1872,6 +1879,7 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                 run_kwargs=run_options,
                 census_min=max(0, args.census_min_mutants),
                 mutate_constants=args.mutate_constants,
+                diff_rows=_diff_rows(args),
                 alongside=suite_future,
                 parallel=execution["mutation_workers"],
                 **limits,
