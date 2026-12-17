@@ -57,7 +57,7 @@ from adversary_gate.verifiers.coverage import (
 )
 from adversary_gate.verifiers.discovery import discover_claims
 from adversary_gate.verifiers.suite_ids import (
-    COLLECT_ARGS, SKIP_REPORT_ARGS, SUITE_REPORT_ARGS, collected_ids, failing_ids, skip_sites, skipped_more,
+    COLLECT_ARGS, SKIP_REPORT_ARGS, collected_ids, failing_ids, skip_sites, skipped_more,
 )
 from adversary_gate.verifiers.strength import (
     DEFAULT_CONFIDENCE,
@@ -447,9 +447,12 @@ def _reason(decision, verdicts, decisive, full_codes, args, *, coverage_ratio=No
                 "SIGSEGV, and the system out of memory with SIGKILL. The collateral check did not run."
             )
         if base_code == patch_code and base_code in (2, 3, 4):
+            # Not the exception's name: it is a mark of a run the memory limit
+            # killed, and a test that failed quoting this reason read as one --
+            # in the gate's own mutation run, a killed mutant as stillborn.
             return (
                 f"the full suite could not run on either side (exit {base_code}: "
-                "the test runner itself failed -- a MemoryError under "
+                "the test runner itself failed -- running out of memory under "
                 f"--full-suite-memory ({args.full_suite_memory} bytes) is the "
                 "measured cause on large suites); the collateral check did not run"
             )
@@ -1589,11 +1592,17 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                     **run_options,
                     **full_limits,
                 )
+            # The failures and errors too, compared test by test (4.1.0).
+            # ``--maxfail=0`` comes after the project's options and undoes its
+            # ``-x``: a suite that stopped at a failure the baseline already
+            # had never ran the test the patch broke. Written here, not as a
+            # constant another module imports: deleting that broke the import,
+            # and no test could run against it.
             return run_test(
                 directory,
                 args.full_suite_path,
                 "",
-                pytest_args=SUITE_REPORT_ARGS,
+                pytest_args=("-rsxfE", "--maxfail=0"),
                 require_network_isolation=args.require_network_isolation,
                 **run_options,
                 **full_limits,

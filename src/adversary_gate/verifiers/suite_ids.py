@@ -39,11 +39,6 @@ COLLECT_ARGS = ("--collect-only",)
 #: two the count of skips adds up. ``-r`` takes the last value given, so a
 #: project's own ``-ra`` is replaced, in a run whose output only the gate reads.
 SKIP_REPORT_ARGS = ("-rsx",)
-#: The whole suite's: the failures and errors too, compared test by test
-#: (4.1.0). ``--maxfail=0`` comes after the project's options and undoes its
-#: ``-x``: a suite that stopped at a failure the baseline already had never ran
-#: the test the patch broke.
-SUITE_REPORT_ARGS = ("-rsxfE", "--maxfail=0")
 
 #: ``FAILED tests/test_a.py::test_x - message`` and ``ERROR ...``, one line per
 #: test. The message is cut to the terminal's width; an id too long for it
