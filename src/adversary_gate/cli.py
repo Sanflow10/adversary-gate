@@ -401,7 +401,7 @@ def _small_change_review(decision, verdicts, full_codes, args, *, coverage_ratio
 
 def _reason(decision, verdicts, decisive, full_codes, args, *, coverage_ratio=None,
             strength_judged=None, strength_unverified=False, mutation=None,
-            suite_compared=None) -> str:
+            suite_compared=None, not_compared=None) -> str:
     """One sentence that agrees with the decision (AG-034).
 
     The claim-level reason explains a decision only when a claim made it. A
@@ -462,6 +462,13 @@ def _reason(decision, verdicts, decisive, full_codes, args, *, coverage_ratio=No
             # Red on both sides (3.0.11): this fell through to a held claim's
             # reason, "the patch fixes the test", and named nothing to do. A
             # claim that did not hold still explains itself first.
+            if not_compared:
+                return (
+                    f"the full suite already failed on the baseline (exit {base_code}) and "
+                    f"fails on the patch (exit {patch_code}), and it could not be compared "
+                    f"test by test: {not_compared}; so it cannot tell whether the patch "
+                    "broke anything outside the claims"
+                )
             return (
                 f"the full suite already failed on the baseline (exit {base_code}) and "
                 f"fails on the patch (exit {patch_code}), so it cannot tell whether the "
@@ -2092,6 +2099,16 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                                                   _sites(skip_output), _sites(base_full.stdout))
                     elif suite_unsettled:
                         full_codes = None
+                    else:
+                        # Said, so the reason does not send the user to another
+                        # path when the tests could not be named at all.
+                        execution["full_suite_not_compared"] = (
+                            "pytest's list of the tests could not be read: no count line "
+                            "(pytest before 6.2 prints none under --collect-only), a "
+                            "collection error, or ids that do not add up to it"
+                            if ids_on_baseline is None or judged_attempt[3] is None else
+                            "a run's failures could not be read test by test: it stopped "
+                            "before the end, or a failure names no test pytest collected")
         mutation_seconds = time.monotonic() - started
 
         # 4.1.0: a changed line is covered when coverage.py says it ran *and*
@@ -2385,7 +2402,7 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
             decision, verdicts, decisive, full_codes, args,
             coverage_ratio=coverage_ratio, strength_judged=strength_judged,
             strength_unverified=strength_unverified, mutation=mutation_detail,
-            suite_compared=suite_compared,
+            suite_compared=suite_compared, not_compared=execution.get("full_suite_not_compared"),
         )
         steps = _next_steps(decision, verdicts, full_codes, args,
                             coverage_ratio=coverage_ratio, mutation=mutation_detail,
