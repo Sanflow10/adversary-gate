@@ -133,6 +133,12 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
 - **The full suite runs to the end.** Its run passes `--maxfail=0` after the
   project's own options, so a project's `-x` or `--maxfail` no longer stops it
   at the first failure.
+- **A test that fails quoting the gate's reason is a failure.** The reason
+  for a suite that could not run on either side named `MemoryError`, one of
+  the texts that mark a run the memory limit killed. A test that failed with
+  that reason in its message read as such a run, and in the gate's own
+  mutation run a killed mutant counted as stillborn. The reason now says
+  "running out of memory".
 - **A run that stopped itself is not a run that passed.** A test, or a plugin,
   can end the run before its last test and choose the exit code. Exit 0 from
   such a run is now 2, *interrupted*, wherever the gate runs pytest itself, and
