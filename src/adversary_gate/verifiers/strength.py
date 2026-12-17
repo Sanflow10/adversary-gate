@@ -993,7 +993,7 @@ def _block_probe(node: ast.AST, row: int, lines: List[str]) -> Tuple[str, int, s
 
 
 def _probe_in(block: list, lines: List[str]) -> Tuple[str, int, str]:
-    """Probe at the start of ``block``, after a docstring that opens it."""
+    # Probe at the start of ``block``, after a docstring that opens it.
     first = block[0]
     if (isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant)
             and isinstance(first.value.value, str)):
@@ -1086,15 +1086,14 @@ def _is_elif(node: ast.AST, parents: dict, lines: List[str]) -> bool:
 
 def _header_sites(tree: ast.AST, lines: List[str], row: int, parents: dict, head: list
                   ) -> List[Tuple[str, int, str]]:
-    """More probes for a row of a header that is evaluated: ``(side, row, indent)``.
-
-    The probe :func:`_probe_site` puts at the start of the block runs only when
-    the block does. A condition that was evaluated and false read as a line that
-    never ran (4.1.0): ``if not equivalent(a, b): raise`` changed to stop raising
-    is covered only when the test goes the way the fix stopped. Each of these
-    runs when the header itself does. None is required: one that cannot be
-    placed leaves the row to the probe in its block, as before.
-    """
+    # More probes for a row of a header that is evaluated: ``(side, row, indent)``.
+    #
+    # The probe :func:`_probe_site` puts at the start of the block runs only when
+    # the block does. A condition that was evaluated and false read as a line that
+    # never ran (4.1.0): ``if not equivalent(a, b): raise`` changed to stop raising
+    # is covered only when the test goes the way the fix stopped. Each of these
+    # runs when the header itself does. None is required: one that cannot be
+    # placed leaves the row to the probe in its block, as before.
     node = _innermost(tree, row)
     if not isinstance(node, _EVALUATED):
         return []
@@ -1179,12 +1178,12 @@ def canary_source(source: str, edited: set, witness: Optional[str] = None,
     does not prove a claim is not one.
     The copy is returned only when removing the probes gives back the patch's
     own tree, so it differs from the patch by the probes and nothing else.
-    ``also`` are rows the caller's diff counts as changed and ``edited`` does
-    not, a line moved past another: probed when a probe fits, nothing more.
     ``None`` when the patch wrote no code line at all: nothing to probe.
     Raises ``CanaryUnavailable`` when the copy cannot be built, so the claims
     cannot be told apart from ones that read the code -- that is never a pass.
     """
+    # ``also`` are rows the caller's diff counts as changed and ``edited`` does
+    # not, a line moved past another: probed when a probe fits, nothing more.
     lines = source.split("\n")
     first_row: Optional[int] = None
     cuts: List[Tuple[int, int]] = []
@@ -1266,8 +1265,8 @@ def canary_source(source: str, edited: set, witness: Optional[str] = None,
 def _with_probes(lines: List[str], sites: Mapping[Tuple[str, int], str],
                  rows_at: Mapping[Tuple[str, int], set], witness: Optional[str],
                  tree: ast.AST) -> Optional[Tuple[str, Dict[str, set]]]:
-    """The lines with a probe at each site, and the rows each probe stands for;
-    ``None`` when the result is not the patch's tree plus probes."""
+    # The lines with a probe at each site, and the rows each probe stands for;
+    # ``None`` when the result is not the patch's tree plus probes.
     # Insertion points are found on the original lines; the comments do not move a line.
     # With ``witness`` (the file's path), each probe also records that it ran (4.1.0).
     # At one place an added ``else`` comes first, right after the block it closes.
@@ -1566,7 +1565,7 @@ _SAME_LINE = 0.5
 
 
 def _splice(lines: List[str], target: List[str]) -> Mutation:
-    """The one splice :func:`_apply` makes to turn ``lines`` into ``target``."""
+    # The one splice :func:`_apply` makes to turn ``lines`` into ``target``.
     head = 0
     while head < min(len(lines), len(target)) and lines[head] == target[head]:
         head += 1
@@ -1584,16 +1583,15 @@ def _splice(lines: List[str], target: List[str]) -> Mutation:
 
 
 def _removal_sites(before: str, source: str) -> List[Tuple[int, Mutation, str]]:
-    """``(row, mutation, label)`` putting back each block of code the patch removed.
-
-    A line the patch wrote gets a mutant; a line it removed got nothing, so a
-    patch that removed a check beside a well-tested addition merged while no
-    claim looked at the removal (4.1.0). Its mutant puts the block back where
-    it was: when no claim fails, nothing showed the removal mattered. A block
-    the patch moved goes back to where it was, the copy it wrote taken out. A
-    line changed in place -- alike enough to the one it replaced -- is one the
-    patch wrote, and its own mutants judge it.
-    """
+    # ``(row, mutation, label)`` putting back each block of code the patch removed.
+    #
+    # A line the patch wrote gets a mutant; a line it removed got nothing, so a
+    # patch that removed a check beside a well-tested addition merged while no
+    # claim looked at the removal (4.1.0). Its mutant puts the block back where
+    # it was: when no claim fails, nothing showed the removal mattered. A block
+    # the patch moved goes back to where it was, the copy it wrote taken out. A
+    # line changed in place -- alike enough to the one it replaced -- is one the
+    # patch wrote, and its own mutants judge it.
     old, new = before.split("\n"), source.split("\n")
     try:
         old_tree = ast.parse(before)
@@ -1853,11 +1851,6 @@ def measure_mutation_score(
 ) -> Tuple[SuiteStrength, Dict[str, object]]:
     """Break the patch's own code and see whether ``test_path`` notices.
 
-    ``diff_rows`` are the rows the caller's diff counts as changed, by file,
-    which the coverage ratio counts: each gets a probe on the neutral copy too
-    when it fits, so a row the diff and :func:`changed_lines` place apart -- a
-    line moved past another -- is not one no probe can witness (4.1.0).
-
     ``alongside`` is work started before this call (the full suite). It is
     waited for before the first run: a run that fails because something else
     touched the same thing outside the repository exits 1 like a kill, and
@@ -1903,6 +1896,10 @@ def measure_mutation_score(
     reach the mutant runs too. Before it existed a mutant ran unsandboxed even
     under ``--sandbox bwrap``, and always on the gate's own interpreter.
     """
+    # ``diff_rows`` are the rows the caller's diff counts as changed, by file,
+    # which the coverage ratio counts: each gets a probe on the neutral copy too
+    # when it fits, so a row the diff and :func:`changed_lines` place apart -- a
+    # line moved past another -- is not one no probe can witness (4.1.0).
     if max_mutants <= 0:
         raise ValueError("max_mutants must be positive")
     if not test_path and not targets:
