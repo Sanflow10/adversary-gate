@@ -554,11 +554,16 @@ class TestSeveralClaims(unittest.TestCase):
         (self.root / "baseline" / "calc.py").write_text(CALC + "\nCHECKED = True\n")
         (self.root / "patch" / "calc.py").write_text(CALC_PATCHED.replace("(a - b)", "abs(a - b)"))
         (self.root / "change.diff").write_text(DIFF.replace("(a - b)", "abs(a - b)"))
+        # The flag's removal has a claim of its own: put back, it fails (4.1.0).
+        # Without one, nothing showed the removal mattered, before any skip.
+        (self.root / "patch" / "test_flag.py").write_text(
+            "import calc\n\n\ndef test_no_flag():\n    assert not hasattr(calc, 'CHECKED')\n")
         for label, text, exit_on_patch in (("every test skips", skipping, 5),
                                            ("one test of two skips", skipping + kept, 0)):
             with self.subTest(label):
                 (self.root / "baseline" / "test_extra.py").write_text(text)
-                code, payload = _run_cli(self.root, "--claim", "test_calc.py::test_sub", *self._measured())
+                code, payload = _run_cli(self.root, "--claim", "test_calc.py::test_sub",
+                                         "--claim", "test_flag.py::test_no_flag", *self._measured())
                 self.assertEqual(code, EXIT_INCONCLUSIVE, payload)
                 run = payload["execution"]["rewritten_tests_run"]
                 self.assertEqual((run["patch"], run["skipped_on_patch"]), (exit_on_patch, 1), run)
