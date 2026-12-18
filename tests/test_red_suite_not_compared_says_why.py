@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from adversary_gate.cli import EXIT_INCONCLUSIVE  # noqa: E402
+from adversary_gate.verifiers.suite_ids import collected_ids  # noqa: E402
 from test_suite_red_on_both_sides import FIXED, _gate  # noqa: E402
 from test_suite_that_stops_itself import STOPS, TWICE, _suite  # noqa: E402
 
@@ -32,6 +33,18 @@ class TestWhyItWasNotCompared(unittest.TestCase):
         self.assertIn("could not be compared test by test", payload["reason"])
         self.assertIn("pytest before 6.2", payload["reason"])
         self.assertNotIn("--full-suite-path", payload["reason"])
+
+    def test_the_list_unread_on_one_side_only(self):
+        # The patch's suite holds tests/test_new.py; the baseline's does not.
+        real = collected_ids
+        for side, unread in (("patch", lambda out: "test_new.py" in out),
+                             ("baseline", lambda out: "test_new.py" not in out)):
+            with self.subTest(side=side):
+                with mock.patch("adversary_gate.cli.collected_ids",
+                                side_effect=lambda out, unread=unread: None if unread(out) else real(out)):
+                    code, payload = _gate(FIXED, "--mutation-max", "0")
+                self.assertEqual(code, EXIT_INCONCLUSIVE, payload["reason"])
+                self.assertIn("pytest before 6.2", payload["reason"])
 
     def test_a_run_that_stopped_before_the_end(self):
         code, payload = _suite(TWICE, STOPS.format(code=1))

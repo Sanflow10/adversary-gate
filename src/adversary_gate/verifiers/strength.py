@@ -68,6 +68,7 @@ from dataclasses import dataclass, replace
 from itertools import chain
 from pathlib import Path
 from statistics import NormalDist
+from types import MappingProxyType
 from typing import AbstractSet, Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from adversary_gate.core.exitmap import PYTEST_OK, PYTEST_TESTS_FAILED
@@ -1073,8 +1074,7 @@ def _probe_site(tree: ast.AST, lines: List[str], row: int, parents: dict, head: 
 
 #: Headers whose line runs whenever the statement is reached: its condition,
 #: iterable, context or subject is evaluated there.
-_EVALUATED = (ast.If, ast.While, ast.For, ast.AsyncFor, ast.With, ast.AsyncWith,
-              *((ast.Match,) if hasattr(ast, "Match") else ()))
+_EVALUATED = (ast.If, ast.While, ast.For, ast.AsyncFor, ast.With, ast.AsyncWith, ast.Match)
 
 
 def _is_elif(node: ast.AST, parents: dict, lines: List[str]) -> bool:
@@ -1082,6 +1082,12 @@ def _is_elif(node: ast.AST, parents: dict, lines: List[str]) -> bool:
     return (isinstance(node, ast.If) and isinstance(holder, ast.If) and len(holder.orelse) == 1
             and holder.orelse[0] is node
             and lines[node.lineno - 1][node.col_offset:].startswith("elif"))
+
+
+def _later_elifs(node: ast.If, parents: dict, lines: List[str]) -> List[ast.If]:
+    # The ``elif`` branches after ``node``, in order.
+    after = node.orelse[0] if len(node.orelse) == 1 and _is_elif(node.orelse[0], parents, lines) else None
+    return [] if after is None else [after, *_later_elifs(after, parents, lines)]
 
 
 def _header_sites(tree: ast.AST, lines: List[str], row: int, parents: dict, head: list
@@ -1098,8 +1104,8 @@ def _header_sites(tree: ast.AST, lines: List[str], row: int, parents: dict, head
     if not isinstance(node, _EVALUATED):
         return []
     # A ``match`` has its cases where the others have a block.
-    inner = [case.pattern for case in node.cases] if hasattr(ast, "Match") and isinstance(node, ast.Match) else node.body
-    if not inner or not node.lineno <= row < inner[0].lineno:
+    inner = [case.pattern for case in node.cases] if isinstance(node, ast.Match) else node.body
+    if not node.lineno <= row < inner[0].lineno:
         return []
     sites = []
     if not _is_elif(node, parents, lines):
@@ -1112,13 +1118,13 @@ def _header_sites(tree: ast.AST, lines: List[str], row: int, parents: dict, head
     # when a later branch runs, or the ``else`` -- one added for the probe alone
     # when the chain has none, which removing the probes gives back as no
     # ``else`` at all.
-    chain = node
-    while len(chain.orelse) == 1 and _is_elif(chain.orelse[0], parents, lines):
-        chain = chain.orelse[0]
+    later = _later_elifs(node, parents, lines)
+    for branch in later:
         try:
-            sites.append(_probe_in(chain.body, lines))
+            sites.append(_probe_in(branch.body, lines))
         except CanaryUnavailable:
             pass
+    chain = later[-1] if later else node
     if chain.orelse:
         try:
             sites.append(_probe_in(chain.orelse, lines))
@@ -1250,8 +1256,7 @@ def canary_source(source: str, edited: set, witness: Optional[str] = None,
     for row, col, text in sorted(edits, key=lambda edit: (edit[0], edit[1]), reverse=True):
         line = lines[row - 1]
         lines[row - 1] = line[:col] + text + line[col:]
-    attempts = [{**extra, **required}, required] if extra else [required]
-    for sites in attempts:
+    for sites in ({**extra, **required}, required):
         result = _with_probes(lines, sites, {key: rows_at.get(key, set()) | extra_rows.get(key, set())
                                              for key in sites}, witness, tree)
         if result is not None:
@@ -1582,8 +1587,8 @@ def _splice(lines: List[str], target: List[str]) -> Mutation:
     return ((head + 1, 0), (last, len(lines[last - 1])), "\n".join(middle))
 
 
-def _removal_sites(before: str, source: str) -> List[Tuple[int, Mutation, str]]:
-    # ``(row, mutation, label)`` putting back each block of code the patch removed.
+def _removal_sites(before: str, source: str) -> List[Tuple[Mutation, str]]:
+    # ``(mutation, label)`` putting back each block of code the patch removed.
     #
     # A line the patch wrote gets a mutant; a line it removed got nothing, so a
     # patch that removed a check beside a well-tested addition merged while no
@@ -1597,11 +1602,9 @@ def _removal_sites(before: str, source: str) -> List[Tuple[int, Mutation, str]]:
         old_tree = ast.parse(before)
     except (SyntaxError, ValueError):
         return []
-    inert = [set(range(node.lineno, (node.end_lineno or node.lineno) + 1))
-             for node in ast.walk(old_tree)
-             if isinstance(node, _REMOVAL_INERT) or (
-                 isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
-                 and isinstance(node.value.value, str))]
+    inert = [set(range(node.lineno, node.end_lineno + 1)) for node in ast.walk(old_tree)
+             if isinstance(node, _REMOVAL_INERT)
+             or isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)]
 
     def has_code(group: List[int]) -> bool:  # 1-based rows of ``old``
         # A definition counts as inert only when the whole of it went.
@@ -1613,11 +1616,8 @@ def _removal_sites(before: str, source: str) -> List[Tuple[int, Mutation, str]]:
     removed: List[Tuple[List[int], int]] = []  # (old rows, where they go back: index in ``new``)
     written: List[Tuple[int, int]] = []  # blocks of ``new`` with no line they replaced
     matcher = difflib.SequenceMatcher(None, old, new, autojunk=False)
-    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
-        if tag == "insert":
-            written.append((j1, j2))
-        if tag not in ("delete", "replace"):
-            continue
+    # An insertion is a hunk with no old line: all of it is written.
+    for _, i1, i2, j1, j2 in (op for op in matcher.get_opcodes() if op[0] != "equal"):
         # One-to-one, in order: a removed line is one no written line resembles.
         paired: Dict[int, int] = {}
         j = j1
@@ -1653,7 +1653,7 @@ def _removal_sites(before: str, source: str) -> List[Tuple[int, Mutation, str]]:
             shift = len(block) if first >= at else 0
             del target[first + shift:first + shift + len(shape)]
         label = "<put back> " + next(line.strip() for line in block if line.strip())
-        sites.append((min(at + 1, len(new)), _splice(new, target), label))
+        sites.append((_splice(new, target), label))
     return sites
 
 
@@ -1847,7 +1847,7 @@ def measure_mutation_score(
     oracle_dir: Optional[Path] = None,
     oracle_targets: Optional[Sequence[str]] = None,
     mutate_constants: bool = False,
-    diff_rows: Optional[Mapping[str, AbstractSet[int]]] = None,
+    diff_rows: Mapping[str, AbstractSet[int]] = MappingProxyType({}),
 ) -> Tuple[SuiteStrength, Dict[str, object]]:
     """Break the patch's own code and see whether ``test_path`` notices.
 
@@ -2017,8 +2017,8 @@ def measure_mutation_score(
         befores[rel] = before
         # A file copied from one the patch kept removed nothing from the code.
         copied = rel in pairing and (patch_dir / str(pairing[rel]["paired_with"])).exists()
-        for row, site, label in ([] if copied else _removal_sites(before, source)):
-            by_line.setdefault((rel, row), []).append(site)
+        for site, label in ([] if copied else _removal_sites(before, source)):
+            by_line.setdefault((rel, site[0][0]), []).append(site)
             branchy.add((rel, site))
             removals[(rel, site)] = label
         edited = changed_lines(before, source)
@@ -2242,7 +2242,7 @@ def measure_mutation_score(
             try:
                 sites_out: Dict[str, set] = {}
                 neutral = canary_source(originals[rel], rows, witness=rel, sites_out=sites_out,
-                                        also=(diff_rows or {}).get(rel, frozenset()))
+                                        also=diff_rows.get(rel, frozenset()))
                 witness_sites.update({(rel, index): found for index, found in sites_out.items()})
             except CanaryUnavailable as exc:
                 # Fail closed (AG-046 follow-up): a file the patch changed without a

@@ -817,10 +817,10 @@ def _aggression(value: str) -> str:
     return value
 
 
-def _diff_rows(args: argparse.Namespace) -> Optional[Dict[str, Set[int]]]:
+def _diff_rows(args: argparse.Namespace) -> Dict[str, Set[int]]:
     # The rows ``--diff`` counts as changed, by file: the ones coverage judges.
     if not args.diff:
-        return None
+        return {}
     return validate_diff(Path(args.diff).read_text(encoding="utf-8", errors="replace"))
 
 
@@ -2077,10 +2077,19 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                         execution["full_suite_rerun_alone"] = attempt[0].exit_code
                         return attempt
 
+                    own_ids: List[Optional[FrozenSet[str]]] = []
+
+                    def _own_ids() -> Optional[FrozenSet[str]]:
+                        # The patch's own tests, kept: the reason says when
+                        # the list could not be read.
+                        found = _collected(Path(args.patch))
+                        own_ids.append(found)
+                        return found
+
                     suite_compared, judged_attempt, suite_unsettled = _compare_red_suites(
                         (patch_full, oracle_full_code, skip_output, ids_on_patch, own_run),
                         base_full, ids_on_baseline,
-                        patch_ids=lambda: _collected(Path(args.patch)),
+                        patch_ids=_own_ids,
                         again=None if suite_future is None else _again_alone,
                         baseline_again=lambda: _full_run(Path(args.baseline)),
                     )
@@ -2106,7 +2115,7 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                             "pytest's list of the tests could not be read: no count line "
                             "(pytest before 6.2 prints none under --collect-only), a "
                             "collection error, or ids that do not add up to it"
-                            if ids_on_baseline is None or judged_attempt[3] is None else
+                            if None in (ids_on_baseline, judged_attempt[3], *own_ids) else
                             "a run's failures could not be read test by test: it stopped "
                             "before the end, or a failure names no test pytest collected")
         mutation_seconds = time.monotonic() - started
