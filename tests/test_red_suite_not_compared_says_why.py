@@ -9,6 +9,7 @@ before the end cannot be read test by test either.
 
 from __future__ import annotations
 
+import argparse
 import sys
 import unittest
 from pathlib import Path
@@ -18,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from adversary_gate.cli import EXIT_INCONCLUSIVE  # noqa: E402
+from adversary_gate.cli import EXIT_INCONCLUSIVE, _diff_rows  # noqa: E402
 from adversary_gate.verifiers.suite_ids import collected_ids  # noqa: E402
 from test_suite_red_on_both_sides import FIXED, _gate  # noqa: E402
 from test_suite_that_stops_itself import STOPS, TWICE, _suite  # noqa: E402
@@ -45,6 +46,14 @@ class TestWhyItWasNotCompared(unittest.TestCase):
                     code, payload = _gate(FIXED, "--mutation-max", "0")
                 self.assertEqual(code, EXIT_INCONCLUSIVE, payload["reason"])
                 self.assertIn("pytest before 6.2", payload["reason"])
+
+    def test_with_every_list_read_the_suite_is_compared(self):
+        code, payload = _gate(FIXED, "--mutation-max", "0")
+        self.assertIn("full_suite_compared", payload["execution"], payload["reason"])
+        self.assertNotIn("full_suite_not_compared", payload["execution"])
+
+    def test_with_no_diff_no_row_is_named(self):
+        self.assertEqual(_diff_rows(argparse.Namespace(diff=None)), {})
 
     def test_a_run_that_stopped_before_the_end(self):
         code, payload = _suite(TWICE, STOPS.format(code=1))
