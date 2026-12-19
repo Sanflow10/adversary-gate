@@ -68,7 +68,7 @@ from dataclasses import dataclass, replace
 from itertools import chain
 from pathlib import Path
 from statistics import NormalDist
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import AbstractSet, Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from adversary_gate.core.exitmap import PYTEST_OK, PYTEST_TESTS_FAILED
 from adversary_gate.core.path_policy import _VENV_PARTS
@@ -989,7 +989,11 @@ def _block_probe(node: ast.AST, row: int, lines: List[str]) -> Tuple[str, int, s
     following = [block for block in blocks if block[0].lineno > row]
     if not following:
         raise CanaryUnavailable(f"line {row} has no statement after it to probe")
-    block = min(following, key=lambda b: b[0].lineno)
+    return _probe_in(min(following, key=lambda b: b[0].lineno), lines)
+
+
+def _probe_in(block: list, lines: List[str]) -> Tuple[str, int, str]:
+    """Probe at the start of ``block``, after a docstring that opens it."""
     first = block[0]
     if (isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant)
             and isinstance(first.value.value, str)):
@@ -1067,6 +1071,66 @@ def _probe_site(tree: ast.AST, lines: List[str], row: int, parents: dict, head: 
         return _before(node, row, lines, parents, head)
 
 
+#: Headers whose line runs whenever the statement is reached: its condition,
+#: iterable, context or subject is evaluated there.
+_EVALUATED = (ast.If, ast.While, ast.For, ast.AsyncFor, ast.With, ast.AsyncWith,
+              *((ast.Match,) if hasattr(ast, "Match") else ()))
+
+
+def _is_elif(node: ast.AST, parents: dict, lines: List[str]) -> bool:
+    holder = parents.get(node)
+    return (isinstance(node, ast.If) and isinstance(holder, ast.If) and len(holder.orelse) == 1
+            and holder.orelse[0] is node
+            and lines[node.lineno - 1][node.col_offset:].startswith("elif"))
+
+
+def _header_sites(tree: ast.AST, lines: List[str], row: int, parents: dict, head: list
+                  ) -> List[Tuple[str, int, str]]:
+    """More probes for a row of a header that is evaluated: ``(side, row, indent)``.
+
+    The probe :func:`_probe_site` puts at the start of the block runs only when
+    the block does. A condition that was evaluated and false read as a line that
+    never ran (4.1.0): ``if not equivalent(a, b): raise`` changed to stop raising
+    is covered only when the test goes the way the fix stopped. Each of these
+    runs when the header itself does. None is required: one that cannot be
+    placed leaves the row to the probe in its block, as before.
+    """
+    node = _innermost(tree, row)
+    if not isinstance(node, _EVALUATED) or not node.body or not node.lineno <= row < node.body[0].lineno:
+        return []
+    sites = []
+    if not _is_elif(node, parents, lines):
+        try:
+            sites.append(_before(node, row, lines, parents, head))
+        except CanaryUnavailable:
+            pass
+        return sites
+    # No statement goes in front of an ``elif``. Its condition was evaluated
+    # when a later branch runs, or the ``else`` -- one added for the probe alone
+    # when the chain has none, which removing the probes gives back as no
+    # ``else`` at all.
+    chain = node
+    while len(chain.orelse) == 1 and _is_elif(chain.orelse[0], parents, lines):
+        chain = chain.orelse[0]
+        try:
+            sites.append(_probe_in(chain.body, lines))
+        except CanaryUnavailable:
+            pass
+    if chain.orelse:
+        try:
+            sites.append(_probe_in(chain.orelse, lines))
+        except CanaryUnavailable:
+            pass
+        return sites
+    indent = lines[chain.lineno - 1][:chain.col_offset]
+    first = chain.body[0]
+    inner = lines[first.lineno - 1][:first.col_offset]
+    if first.lineno == chain.lineno or not _clean_start(inner, first.col_offset):
+        inner = indent + "    "
+    sites.append(("else", chain.body[-1].end_lineno, indent + "\0" + inner))
+    return sites
+
+
 def _fstring_spans(source: str) -> List[Tuple[Tuple[int, int], Tuple[int, int]]]:
     """Outermost f-strings as ``(start, end)`` positions; Python 3.12+ tokenizes inside them."""
     start_type = getattr(tokenize, "FSTRING_START", None)
@@ -1084,7 +1148,8 @@ def _fstring_spans(source: str) -> List[Tuple[Tuple[int, int], Tuple[int, int]]]
 
 
 def canary_source(source: str, edited: set, witness: Optional[str] = None,
-                  sites_out: Optional[Dict[str, set]] = None) -> Optional[str]:
+                  sites_out: Optional[Dict[str, set]] = None, also: AbstractSet[int] = frozenset()
+                  ) -> Optional[str]:
     """``source`` with a neutral change after every logical line that holds an edited row.
 
     Three kinds of change, all invisible to what the code computes:
@@ -1110,6 +1175,8 @@ def canary_source(source: str, edited: set, witness: Optional[str] = None,
     does not prove a claim is not one.
     The copy is returned only when removing the probes gives back the patch's
     own tree, so it differs from the patch by the probes and nothing else.
+    ``also`` are rows the caller's diff counts as changed and ``edited`` does
+    not, a line moved past another: probed when a probe fits, nothing more.
     ``None`` when the patch wrote no code line at all: nothing to probe.
     Raises ``CanaryUnavailable`` when the copy cannot be built, so the claims
     cannot be told apart from ones that read the code -- that is never a pass.
@@ -1118,6 +1185,7 @@ def canary_source(source: str, edited: set, witness: Optional[str] = None,
     first_row: Optional[int] = None
     cuts: List[Tuple[int, int]] = []
     code_rows: set = set()
+    every_code_row: set = set()
     try:
         for tok in tokenize.generate_tokens(io.StringIO(source).readline):
             if tok.type in (tokenize.NL, tokenize.COMMENT, tokenize.INDENT, tokenize.DEDENT, tokenize.ENCODING):
@@ -1128,6 +1196,7 @@ def canary_source(source: str, edited: set, witness: Optional[str] = None,
                 first_row = tok.start[0]
             if tok.type == tokenize.NEWLINE:
                 logical = set(range(first_row, tok.start[0] + 1))
+                every_code_row |= logical
                 if logical & edited:
                     cuts.append(tok.start)
                     code_rows |= logical
@@ -1142,21 +1211,29 @@ def canary_source(source: str, edited: set, witness: Optional[str] = None,
         raise CanaryUnavailable(f"the file does not parse: {exc}") from exc
     parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
     head = _module_head(tree)
-    sites = {}
+    # The probes each edited row needs, then the ones that only add a witness:
+    # a header's (4.1.0) and those of the rows in ``also``. Only the first kind
+    # can make the copy unavailable.
+    required: Dict[Tuple[str, int], str] = {}
     rows_at: Dict[Tuple[str, int], set] = {}
+    extra: Dict[Tuple[str, int], str] = {}
+    extra_rows: Dict[Tuple[str, int], set] = {}
     for row in sorted(code_rows & set(edited)):
         side, at, indent = _probe_site(tree, lines, row, parents, head)
-        sites[(side, at)] = indent
+        required[(side, at)] = indent
         rows_at.setdefault((side, at), set()).add(row)
-    # Insertion points are found on the original lines; the comments do not move a line.
-    # With ``witness`` (the file's path), each probe also records that it ran, and
-    # ``sites_out`` gets the rows each probe stands for (4.1.0).
-    inserts = []
-    for index, (side, at) in enumerate(sites):
-        value = "0" if witness is None else _witness_value(witness, index)
-        if sites_out is not None:
-            sites_out[str(index)] = rows_at[(side, at)]
-        inserts.append((at if side == "after" else at - 1, sites[(side, at)] + _probe_line(value)))
+        for side, at, indent in _header_sites(tree, lines, row, parents, head):
+            extra.setdefault((side, at), indent)
+            extra_rows.setdefault((side, at), set()).add(row)
+    for row in sorted((every_code_row & set(also)) - set(edited)):
+        try:
+            found = [_probe_site(tree, lines, row, parents, head),
+                     *_header_sites(tree, lines, row, parents, head)]
+        except CanaryUnavailable:
+            continue
+        for side, at, indent in found:
+            extra.setdefault((side, at), indent)
+            extra_rows.setdefault((side, at), set()).add(row)
     # A claim can read a *piece* of a changed line, too: every mutant swaps a
     # token inside it, so a substring that spans one fails on every mutant and
     # scores 1.0 while checking nothing -- the comment at the end of the line
@@ -1170,16 +1247,47 @@ def canary_source(source: str, edited: set, witness: Optional[str] = None,
     for row, col, text in sorted(edits, key=lambda edit: (edit[0], edit[1]), reverse=True):
         line = lines[row - 1]
         lines[row - 1] = line[:col] + text + line[col:]
-    for index, text in sorted(inserts, reverse=True):
-        lines.insert(index, text)
-    result = "\n".join(lines)
+    attempts = [{**extra, **required}, required] if extra else [required]
+    for sites in attempts:
+        result = _with_probes(lines, sites, {key: rows_at.get(key, set()) | extra_rows.get(key, set())
+                                             for key in sites}, witness, tree)
+        if result is not None:
+            text, stands_for = result
+            if sites_out is not None:
+                sites_out.update(stands_for)
+            return text
+    raise CanaryUnavailable("the probes do not parse, or the copy differs from the patch by more than them")
+
+
+def _with_probes(lines: List[str], sites: Mapping[Tuple[str, int], str],
+                 rows_at: Mapping[Tuple[str, int], set], witness: Optional[str],
+                 tree: ast.AST) -> Optional[Tuple[str, Dict[str, set]]]:
+    """The lines with a probe at each site, and the rows each probe stands for;
+    ``None`` when the result is not the patch's tree plus probes."""
+    # Insertion points are found on the original lines; the comments do not move a line.
+    # With ``witness`` (the file's path), each probe also records that it ran (4.1.0).
+    # At one place an added ``else`` comes first, right after the block it closes.
+    inserts = []
+    stands_for: Dict[str, set] = {}
+    for index, (side, at) in enumerate(sites):
+        value = "0" if witness is None else _witness_value(witness, index)
+        stands_for[str(index)] = set(rows_at[(side, at)])
+        if side == "else":
+            outer, inner = sites[(side, at)].split("\0")
+            inserts.append((at, 0, f"{outer}else:\n{inner}{_probe_line(value)}"))
+        else:
+            inserts.append((at if side == "after" else at - 1, 1, sites[(side, at)] + _probe_line(value)))
+    probed = list(lines)
+    for index, _, text in sorted(inserts, reverse=True):
+        probed.insert(index, text)
+    result = "\n".join(probed)
     try:
         neutral = ast.parse(result)
-    except SyntaxError as exc:
-        raise CanaryUnavailable(f"the probes do not parse: {exc}") from exc
+    except SyntaxError:
+        return None
     if ast.dump(_WithoutProbes().visit(neutral)) != ast.dump(tree):
-        raise CanaryUnavailable("the copy differs from the patch by more than the probes")
-    return result
+        return None
+    return result, stands_for
 
 
 #: A file the patch added is paired with the baseline file it most resembles
@@ -1630,8 +1738,14 @@ def measure_mutation_score(
     oracle_dir: Optional[Path] = None,
     oracle_targets: Optional[Sequence[str]] = None,
     mutate_constants: bool = False,
+    diff_rows: Optional[Mapping[str, AbstractSet[int]]] = None,
 ) -> Tuple[SuiteStrength, Dict[str, object]]:
     """Break the patch's own code and see whether ``test_path`` notices.
+
+    ``diff_rows`` are the rows the caller's diff counts as changed, by file,
+    which the coverage ratio counts: each gets a probe on the neutral copy too
+    when it fits, so a row the diff and :func:`changed_lines` place apart -- a
+    line moved past another -- is not one no probe can witness (4.1.0).
 
     ``alongside`` is work started before this call (the full suite). It is
     waited for before the first run: a run that fails because something else
@@ -2005,7 +2119,8 @@ def measure_mutation_score(
         for rel, rows in edited_rows.items():
             try:
                 sites_out: Dict[str, set] = {}
-                neutral = canary_source(originals[rel], rows, witness=rel, sites_out=sites_out)
+                neutral = canary_source(originals[rel], rows, witness=rel, sites_out=sites_out,
+                                        also=(diff_rows or {}).get(rel, frozenset()))
                 witness_sites.update({(rel, index): found for index, found in sites_out.items()})
             except CanaryUnavailable as exc:
                 # Fail closed (AG-046 follow-up): a file the patch changed without a
