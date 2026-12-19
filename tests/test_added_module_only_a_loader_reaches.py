@@ -1,4 +1,4 @@
-"""A module added under a test path that only a computed name reaches (4.1.0).
+"""A module added under a test path that only a computed name reaches (3.0.21).
 
 It defines no test and nothing names it, while a source module the patch
 changed loads modules by a name built at run time: it can run as product,
@@ -77,16 +77,11 @@ class TestWhichAddedModulesOnlyALoaderReaches(unittest.TestCase):
 
 class TestTheAnswerGoesToAPerson(unittest.TestCase):
     def _run(self, loader_test):
-        import test_suite_red_on_both_sides as harness
+        from test_unmeasured_config_goes_to_a_person import _gate
 
-        old_claims = harness.CLAIMS
-        harness.CLAIMS = [*old_claims, "tests/test_loader.py::test_load"]
-        try:
-            return harness._gate(harness.FIXED, extra_patch={
-                "pkg/loader.py": LOADER, "tests/rates.py": "SHIPPING = 50\n",
-                "tests/test_loader.py": loader_test})
-        finally:
-            harness.CLAIMS = old_claims
+        return _gate({}, {"pkg/loader.py": LOADER, "tests/rates.py": "SHIPPING = 50\n",
+                          "tests/test_loader.py": loader_test},
+                     claims=("tests/test_new.py::test_bulk", "tests/test_loader.py::test_load"))
 
     def test_a_merge_becomes_a_review(self):
         code, payload = self._run("from pkg.loader import load\n\n\n"

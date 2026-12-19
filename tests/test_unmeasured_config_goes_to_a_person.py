@@ -35,7 +35,7 @@ NEW = ("import pytest\n\nfrom pkg.calc import price\n\n\ndef test_bulk():\n"
        "    with pytest.raises(ValueError):\n        price(5, 0)\n")
 
 
-def _gate(extra_base: dict, extra_patch: dict, unrun=()):
+def _gate(extra_base: dict, extra_patch: dict, unrun=(), claims=("tests/test_new.py::test_bulk",)):
     base = {"pkg/__init__.py": "", "pkg/calc.py": CALC, "tests/__init__.py": "",
             "tests/test_calc.py": OLD, **extra_base}
     patch = {**base, "pkg/calc.py": FIXED, "tests/test_new.py": NEW, **extra_patch}
@@ -56,8 +56,8 @@ def _gate(extra_base: dict, extra_patch: dict, unrun=()):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             code = main(["--baseline", str(root / "baseline"), "--patch", str(root / "patch"),
                          "--diff", str(root / "change.diff"), "--coverage-json", str(root / "cov.json"),
-                         "--claim", "tests/test_new.py::test_bulk", "--full-suite-path", "tests",
-                         "--sandbox", "auto"])
+                         *[arg for claim in claims for arg in ("--claim", claim)],
+                         "--full-suite-path", "tests", "--sandbox", "auto"])
     return code, json.loads(out.getvalue())
 
 
