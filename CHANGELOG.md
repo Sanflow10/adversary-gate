@@ -33,6 +33,82 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
 
 ---
 
+## [Unreleased]
+
+The security fixes under 4.1.0, for workflows on `@v3`, with 3.0.20's
+defaults. 3.0.20 said it was the last 3.x release; 3.0.21 breaks that again,
+for the same reason: leaving `@v3` on a known wrong `MERGE` is worse. The
+other 4.1.0 changes (the red suite compared test by test and the reason given
+when it was not, `import pkg`, the shortfall field, the claim rerun alone) are
+not here. Upgrade to 4.1 for them.
+
+### Fixed
+
+- **A changed line counts as covered only if the gate saw it run.** The
+  probes the neutral copy already puts beside every line the patch wrote now
+  also record, once per process, that they ran while the claims ran on that
+  copy. A changed line counts as covered only if the coverage report says it
+  ran and its probe did. The probe shows execution during the claims, not
+  that they check the result. A changed line that only other tests run, with
+  no mutant on it, now counts as uncovered. With `--mutation-max 0` no neutral
+  copy runs, so no Python line is covered; add `--coverage-floor 0` to measure
+  neither. `mutation.canary.witnessed` and `diff_coverage.witnessed_by_probe`
+  record it.
+- **A condition that was evaluated and false is a line that ran.** The probe
+  for a changed `if`, `while`, `for`, `with` or `match` line sat at the start
+  of its block, which runs only when the condition holds; a fix that changed
+  `if not equivalent(a, b): raise` to stop raising was covered only by a test
+  that went the way the fix stopped. The line now also gets a probe in front
+  of it, and a changed `elif` gets one in each later branch and in the `else`
+  (one added for the probe alone when the chain has none, which removing the
+  probes gives back as no `else` at all). None of them is required: one that
+  cannot be placed leaves the line to the probe in its block, as before.
+- **The rows the coverage counts are the rows the probes stand for.** The
+  probes stood on the rows the gate's own line diff wrote, while the coverage
+  ratio counts the rows of `--diff`. A line moved past another is written on
+  one row in one and on the next in the other, so a correct move lost its
+  coverage. Each row `--diff` names gets a probe too when one fits.
+- **Code the patch removed is put back, and a claim has to notice.** A line
+  the patch wrote gets a mutant; a line it removed got none, so a removal no
+  claim looked at was never judged. Each block of code a patch removes now
+  gets a mutant that puts it back where it was (a block the patch moved goes
+  back, and the copy it wrote is taken out; a condition traded for one unlike
+  it goes back in its place, since beside it the two headers would stop every
+  test). When no claim fails, nothing showed the removal mattered: like a
+  branch no claim takes, that survivor makes the answer `INCONCLUSIVE`, and
+  the reason names it with `<put back>`. A line changed in place (alike
+  enough to the one it replaced), a whole definition, an import, a `pass`, a
+  docstring, a comment and a blank line are not put back, and neither is
+  anything in a file copied from one the patch kept. `mutation.mutants` lists
+  these with `kind: "removal"`.
+- **A run that stopped itself is not a run that passed.** A test, or a plugin,
+  can end the run before its last test and choose the exit code. Exit 0 from
+  such a run is now 2, *interrupted*, wherever the gate runs pytest itself. A
+  suite that stops only on the patch's code is `BLOCK`, as any suite that
+  passes on the baseline and not on the patch. Under `--full-suite-command`
+  the exit code is the operator's command's, as before.
+- **A mutant stopped at the CPU-time limit counts as a kill only with proven
+  room.** The unmutated claims now run first under a third of `--cpu-seconds`;
+  only if they pass there does a mutant that a signal stopped count as a
+  kill. `mutation.reference_run.signal_counts_as_kill` records which applied.
+- **A run stopped at its CPU-time limit says so.** The hard limit is a second
+  above the soft one: the run exits -24 (SIGXCPU), the reason says "killed at
+  the CPU-time limit" and `next_steps` names `--cpu-seconds`.
+- **A changed configuration or data file no test can be shown to read goes to
+  a person.** An answer that would be `MERGE` with such a file in the diff is
+  `INCONCLUSIVE`; `execution.unmeasured_changed_files` lists them. Documents
+  are not counted.
+- **A module added under a test path that only a computed name reaches goes
+  to a person.** `execution.added_tests_only_a_loader_reaches` lists the
+  files; a `MERGE` becomes `INCONCLUSIVE` with `human_review_test_edit`.
+
+> **Before upgrading.** Some patches that got `MERGE` on 3.0.20 get
+> `INCONCLUSIVE` now: a config or data file changed with nothing shown to read
+> it, or a changed line only tests outside the claims ran. A workflow on
+> `--mutation-max 0` loses its diff coverage. A patch that removes code no
+> test depends on, such as an assignment nothing reads any more, gets
+> `INCONCLUSIVE` where it got `MERGE`.
+
 ## [3.0.20] — 2026-12-06
 
 The two fixes under 4.0.1, for workflows on `@v3`, with 3.0.19's defaults.
