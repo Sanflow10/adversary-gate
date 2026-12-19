@@ -1996,6 +1996,26 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                 "later, where no test measured them; a person reviews them"
             )
 
+        # 4.1.0: a configuration or data file the ratio counts and no test can
+        # be shown to read. It is not executed as Python, so it never has a
+        # covered line; a minority of them was diluted by the floor, and a
+        # wrong value in one merged beside well-tested code. A person reviews
+        # it, until something can witness that a test read the file.
+        # After the files that act outside the tests, whose reason names more.
+        unmeasured = (sorted(name for name in _uncovered(args) if not name.endswith(".py"))
+                      if decision is Decision.MERGE else [])
+        if unmeasured:
+            execution["unmeasured_changed_files"] = unmeasured[:20]
+            decision = Decision.INCONCLUSIVE
+            unjudged_action = "see_reason"
+            unjudged_flags = []
+            unjudged_reason = (
+                f"{', '.join(unmeasured[:5])} changed and no test can be shown to read it: "
+                "configuration or data is not executed as Python, so diff coverage has no line "
+                "of it to measure, and a change there can alter behaviour unmeasured; a person "
+                "reviews it"
+            )
+
         # The same when the patch also changes source (4.0.0): the mutants
         # break the source, never the tests the patch rewrote, so what those
         # copies check was still not measured. Last, so a reason above that
