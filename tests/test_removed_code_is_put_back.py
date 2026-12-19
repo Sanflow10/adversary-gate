@@ -43,6 +43,12 @@ BULK_TEST = ("import pytest\n\nfrom pkg.calc import apply, bulk\n\n\n"
              "    assert bulk(2, 1, 0) == 2\n    with pytest.raises(ValueError):\n        bulk(1, 0, 0)\n")
 # Passes before and after the move: a sum below zero, no discount.
 CLAMP_TEST = "\n\ndef test_clamp():\n    assert apply([-3], 0) == 0\n"
+# A fix that trades a condition for one unlike it (sympy-24213's shape).
+SAME = "\n\ndef same(dim, other):\n    if dim != other:\n        raise ValueError(dim)\n    return dim\n"
+SAME_FIXED = SAME.replace("if dim != other:", "if other.lower() not in [dim.lower()]:")
+SAME_TEST = ("\n\nfrom pkg.calc import same  # noqa: E402\n\n\ndef test_same():\n"
+             "    assert same(\"M\", \"m\") == \"M\"\n    with pytest.raises(ValueError):\n"
+             "        same(\"m\", \"s\")\n")
 
 
 def _gate(base_calc: str, patch_calc: str, new_test: str, claims, extra_patch=None):
@@ -106,6 +112,14 @@ class TestARemovalAClaimDependsOn(unittest.TestCase):
         self.assertEqual(code, EXIT_MERGE, payload["reason"])
         self.assertEqual(_removals(payload), [(4, "killed")])
 
+    def test_a_condition_the_fix_traded_for_another_is_judged(self):
+        # Put back beside the one that replaced it, the old condition made two
+        # headers in a row: no test ran, and the line was never judged.
+        code, payload = _gate(APPLY + SAME, APPLY + BULK + SAME_FIXED, BULK_TEST + SAME_TEST,
+                              ["tests/test_new.py::test_bulk", "tests/test_new.py::test_same"])
+        self.assertEqual(code, EXIT_MERGE, payload["reason"])
+        self.assertEqual(_removals(payload), [(18, "killed")])
+
     def test_with_nothing_removed_nothing_is_put_back(self):
         code, payload = _gate(APPLY, APPLY + BULK, BULK_TEST, ["tests/test_new.py::test_bulk"])
         self.assertEqual(code, EXIT_MERGE, payload["reason"])
@@ -119,6 +133,21 @@ class TestWhatIsPutBack(unittest.TestCase):
 
     def test_a_move_goes_back_where_it_was(self):
         self.assertEqual(self._sites(APPLY, MOVED), [(APPLY, "<put back> total = max(total, floor)")])
+
+    def test_a_condition_traded_for_another_goes_back_in_its_place(self):
+        self.assertEqual(self._sites(APPLY + SAME, APPLY + SAME_FIXED),
+                         [(APPLY + SAME, "<put back> if dim != other:")])
+
+    def test_a_traded_condition_keeps_the_changed_line_after_it(self):
+        # The condition goes back in place of the line that replaced it alone:
+        # the line after it, changed in place, stays as the patch wrote it.
+        after = SAME_FIXED.replace("raise ValueError(dim)", "raise ValueError(dim.upper())")
+        kept = SAME.replace("raise ValueError(dim)", "raise ValueError(dim.upper())")
+        self.assertEqual(self._sites(SAME, after), [(kept, "<put back> if dim != other:")])
+
+    def test_a_statement_traded_for_another_goes_back_beside_it(self):
+        both = APPLY.replace("    total = max(total, floor)\n", "    total = max(total, floor)\n    print(total)\n")
+        self.assertEqual(self._sites(APPLY, LOGGED), [(both, "<put back> total = max(total, floor)")])
 
     def test_a_line_changed_in_place_is_one_the_patch_wrote(self):
         self.assertEqual(self._sites(APPLY, APPLY.replace("floor)", "floor + 1)")), [])
