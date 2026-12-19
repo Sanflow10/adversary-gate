@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from adversary_gate.cli import EXIT_INCONCLUSIVE, EXIT_MERGE, main  # noqa: E402
-from adversary_gate.verifiers.strength import _apply, _removal_sites  # noqa: E402
+from adversary_gate.verifiers import strength  # noqa: E402
 
 APPLY = ("def apply(items, discount):\n    total = sum(items)\n    floor = 0\n"
          "    total = total - discount\n    total = max(total, floor)\n    return total\n")
@@ -114,8 +114,8 @@ class TestARemovalAClaimDependsOn(unittest.TestCase):
 
 class TestWhatIsPutBack(unittest.TestCase):
     def _sites(self, before: str, after: str):
-        return [("\n".join(_apply(after.split("\n"), *site)), label)
-                for _, site, label in _removal_sites(before, after)]
+        return [("\n".join(strength._apply(after.split("\n"), *site)), label)
+                for _, site, label in strength._removal_sites(before, after)]
 
     def test_a_move_goes_back_where_it_was(self):
         self.assertEqual(self._sites(APPLY, MOVED), [(APPLY, "<put back> total = max(total, floor)")])
