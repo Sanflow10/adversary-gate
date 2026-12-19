@@ -849,10 +849,52 @@ _CANARY = f"  # {secrets.token_hex(8)}"
 _PROBE = f"__p{secrets.token_hex(8)}__"
 
 
-def _probe_line() -> str:
+def _probe_line(value: str = "0") -> str:
     # Built when it is used, not at import: a mutant that drops ``_PROBE`` then
     # fails the canary's tests instead of the import, which no claim can judge.
-    return f"{_PROBE} = 0; del {_PROBE}"
+    return f"{_PROBE} = {value}; del {_PROBE}"
+
+
+#: The name of the file a probe writes to, beside the tree's root, and of the
+#: set in ``sys`` that keeps each probe to one write per process (4.1.0).
+_WITNESS = f".adversary-witness-{secrets.token_hex(8)}"
+_WITNESS_SEEN = f"__w{secrets.token_hex(8)}__"
+
+
+def _witness_value(rel: str, index: int) -> str:
+    """The value a probe assigns: a line in the tree's witness file, once per process (4.1.0)."""
+    # The file is found from the module's own ``__file__``, so a run in any
+    # tree -- the patch's copy, the oracle's twin, inside bubblewrap where only
+    # the tree is writable -- writes beside its own root. One short write with
+    # O_APPEND, safe with several processes. A file that cannot be written
+    # raises in the code, so the neutral copy fails and nothing is measured.
+    key = f"{rel}\t{index}"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+    target = "../" * rel.count("/") + _WITNESS
+    return (
+        f'(__import__("sys").__dict__.setdefault({_WITNESS_SEEN!r}, set()).__contains__({key!r}) or '
+        f'(__import__("sys").__dict__[{_WITNESS_SEEN!r}].add({key!r}), '
+        f'(lambda o, f: (o.write(f, {(key + chr(10)).encode()!r}), o.close(f)))('
+        f'__import__("os"), __import__("os").open(__import__("os").path.join('
+        f'__import__("os").path.dirname(__file__), {target!r}), {flags}, 0o600))))'
+    )
+
+
+def read_witness(tree: Path, sites: Mapping[Tuple[str, str], set]) -> Dict[str, set]:
+    """The rows whose probes ran in ``tree``, by file, and the witness file removed (4.1.0)."""
+    path = Path(tree) / _WITNESS
+    seen: Dict[str, set] = {}
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return seen
+    finally:
+        path.unlink(missing_ok=True)
+    for line in text.splitlines():
+        rel, _, index = line.partition("\t")
+        for row in sites.get((rel, index), ()):
+            seen.setdefault(rel, set()).add(row)
+    return seen
 _SIMPLE = (ast.Expr, ast.Assign, ast.AugAssign, ast.AnnAssign, ast.Return, ast.Raise,
            ast.Assert, ast.Pass, ast.Delete, ast.Import, ast.ImportFrom, ast.Global,
            ast.Nonlocal, ast.Break, ast.Continue)
@@ -1041,7 +1083,8 @@ def _fstring_spans(source: str) -> List[Tuple[Tuple[int, int], Tuple[int, int]]]
     return spans
 
 
-def canary_source(source: str, edited: set) -> Optional[str]:
+def canary_source(source: str, edited: set, witness: Optional[str] = None,
+                  sites_out: Optional[Dict[str, set]] = None) -> Optional[str]:
     """``source`` with a neutral change after every logical line that holds an edited row.
 
     Three kinds of change, all invisible to what the code computes:
@@ -1058,6 +1101,10 @@ def canary_source(source: str, edited: set) -> Optional[str]:
       ``ast.dump`` or ``__code__.co_code`` fails on it). Text alone does not.
 
     A claim that fails on this copy reads the code, not what it does (AG-046).
+    With ``witness``, each probe's value records, once per process, that it ran
+    (4.1.0): the gate's own word on which changed lines the claims executed,
+    which the coverage report alone no longer gives. It shows execution, not
+    that a claim checks the result.
     One that normalizes the text before comparing, or reads one expression of
     the tree, can still pass: the copy narrows what a reading claim can do, it
     does not prove a claim is not one.
@@ -1096,13 +1143,20 @@ def canary_source(source: str, edited: set) -> Optional[str]:
     parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
     head = _module_head(tree)
     sites = {}
+    rows_at: Dict[Tuple[str, int], set] = {}
     for row in sorted(code_rows & set(edited)):
         side, at, indent = _probe_site(tree, lines, row, parents, head)
         sites[(side, at)] = indent
+        rows_at.setdefault((side, at), set()).add(row)
     # Insertion points are found on the original lines; the comments do not move a line.
+    # With ``witness`` (the file's path), each probe also records that it ran, and
+    # ``sites_out`` gets the rows each probe stands for (4.1.0).
     inserts = []
-    for side, at in sites:
-        inserts.append((at if side == "after" else at - 1, sites[(side, at)] + _probe_line()))
+    for index, (side, at) in enumerate(sites):
+        value = "0" if witness is None else _witness_value(witness, index)
+        if sites_out is not None:
+            sites_out[str(index)] = rows_at[(side, at)]
+        inserts.append((at if side == "after" else at - 1, sites[(side, at)] + _probe_line(value)))
     # A claim can read a *piece* of a changed line, too: every mutant swaps a
     # token inside it, so a substring that spans one fails on every mutant and
     # scores 1.0 while checking nothing -- the comment at the end of the line
@@ -1945,9 +1999,14 @@ def measure_mutation_score(
         # claim "kills" every mutant, so its score says nothing; it cannot be
         # measured, and the reason says why.
         canary_files = {}
+        # Which rows each probe stands for, by (file, probe): the witness reads
+        # back through it which changed lines the claims ran (4.1.0).
+        witness_sites: Dict[Tuple[str, str], set] = {}
         for rel, rows in edited_rows.items():
             try:
-                neutral = canary_source(originals[rel], rows)
+                sites_out: Dict[str, set] = {}
+                neutral = canary_source(originals[rel], rows, witness=rel, sites_out=sites_out)
+                witness_sites.update({(rel, index): found for index, found in sites_out.items()})
             except CanaryUnavailable as exc:
                 # Fail closed (AG-046 follow-up): a file the patch changed without a
                 # neutral copy is a file whose claims cannot be told apart from ones
@@ -1974,6 +2033,9 @@ def measure_mutation_score(
                     secrets.randbelow(64))
                 for tree in trees:
                     _write_like(tree / rel, padded, pristine / rel)
+            for tree in trees:
+                (tree / _WITNESS).unlink(missing_ok=True)
+            witnessed: Dict[str, set] = {}
             try:
                 probe = _run()
                 if probe.timed_out or probe.exit_code < 0:
@@ -1986,7 +2048,11 @@ def measure_mutation_score(
                 for rel in canary_files:
                     for tree in trees:
                         _write_like(tree / rel, originals[rel], pristine / rel)
-            detail["canary"] = {"files": sorted(canary_files), "exit_code": probe.exit_code}
+                for tree in trees:
+                    for rel, rows in read_witness(tree, witness_sites).items():
+                        witnessed.setdefault(rel, set()).update(rows)
+            detail["canary"] = {"files": sorted(canary_files), "exit_code": probe.exit_code,
+                                "witnessed": {rel: sorted(rows) for rel, rows in sorted(witnessed.items())}}
             if probe.exit_code != PYTEST_OK:
                 sensitive = probe.exit_code == PYTEST_TESTS_FAILED
                 detail["source_sensitive_claims"] = sensitive
