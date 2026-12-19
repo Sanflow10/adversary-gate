@@ -59,7 +59,7 @@ def describe(exit_code: int) -> str:
         0: "tests passed",
         1: "tests failed",
         -1: "timed out",
-        2: "collection error (import failed)",
+        2: "stopped before the last test, or collection error (import failed)",
         3: "internal error (harness crashed)",
         4: "usage error (missing file or node id)",
         5: "no tests collected",
