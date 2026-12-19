@@ -89,6 +89,42 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
   `--coverage-floor 0` to measure neither. A probe that cannot write its
   record fails the neutral copy, and nothing is measured.
   `mutation.canary.witnessed` and `diff_coverage.witnessed_by_probe` record it.
+- **A condition that was evaluated and false is a line that ran.** The probe
+  for a changed `if`, `while`, `for`, `with` or `match` line sat at the start
+  of its block, which runs only when the condition holds; a fix that changed
+  `if not equivalent(a, b): raise` to stop raising was covered only by a test
+  that went the way the fix stopped. The line now also gets a probe in front
+  of it, and a changed `elif` gets one in each later branch and in the `else`
+  (one added for the probe alone when the chain has none, which removing the
+  probes gives back as no `else` at all). None of them is required: one that
+  cannot be placed leaves the line to the probe in its block, as before.
+- **The rows the coverage counts are the rows the probes stand for.** The
+  probes stood on the rows the gate's own line diff wrote, while the coverage
+  ratio counts the rows of `--diff`. A line moved past another is written on
+  one row in one and on the next in the other, so a correct move lost its
+  coverage. Each row `--diff` names gets a probe too when one fits.
+- **Code the patch removed is put back, and a claim has to notice.** A line
+  the patch wrote gets a mutant; a line it removed got none, so a removal no
+  claim looked at was never judged. Each block of code a patch removes now
+  gets a mutant that puts it back where it was (a block the patch moved goes
+  back, and the copy it wrote is taken out). When no claim fails, nothing
+  showed the removal mattered: like a branch no claim takes, that survivor
+  makes the answer `INCONCLUSIVE`, and the reason names it with `<put back>`.
+  A line changed in place (alike enough to the one it replaced), a whole
+  definition, an import, a `pass`, a docstring, a comment and a blank line
+  are not put back, and neither is anything in a file copied from one the
+  patch kept. `mutation.mutants` lists these with `kind: "removal"`.
+  > **Before upgrading.** A patch that removes code no test depends on, such
+  > as an assignment nothing reads any more, now gets `INCONCLUSIVE` where it
+  > got `MERGE`.
+- **A red suite that could not be compared test by test says why.** The
+  reason told the user to point `--full-suite-path` at tests that pass on the
+  baseline. When the comparison did not happen, it now says what was short:
+  pytest's list of the tests could not be read (pytest before 6.2 prints no
+  count line under `--collect-only`, a collection error, ids that do not add
+  up), or a run's failures could not be read test by test (it stopped before
+  the end, or a failure names no test pytest collected).
+  `execution.full_suite_not_compared` records it.
 - **A mutant stopped at the CPU-time limit counts as a kill only with proven
   room.** The unmutated claims now run first under a third of `--cpu-seconds`;
   only if they pass there does a mutant run that a signal stopped count as a
