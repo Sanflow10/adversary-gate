@@ -1587,6 +1587,14 @@ def _splice(lines: List[str], target: List[str]) -> Mutation:
     return ((head + 1, 0), (last, len(lines[last - 1])), "\n".join(middle))
 
 
+def _parses(lines: List[str]) -> bool:
+    try:
+        ast.parse("\n".join(lines))
+    except (SyntaxError, ValueError):
+        return False
+    return True
+
+
 def _removal_sites(before: str, source: str) -> List[Tuple[Mutation, str]]:
     # ``(mutation, label)`` putting back each block of code the patch removed.
     #
@@ -1613,7 +1621,7 @@ def _removal_sites(before: str, source: str) -> List[Tuple[Mutation, str]]:
         return any(old[row - 1].strip() and not old[row - 1].strip().startswith("#")
                    and row not in skip for row in group)
 
-    removed: List[Tuple[List[int], int]] = []  # (old rows, where they go back: index in ``new``)
+    removed: List[Tuple[List[int], int, int]] = []  # (old rows, where they go back, end of what replaced them)
     written: List[Tuple[int, int]] = []  # blocks of ``new`` with no line they replaced
     matcher = difflib.SequenceMatcher(None, old, new, autojunk=False)
     # An insertion is a hunk with no old line: all of it is written.
@@ -1636,12 +1644,12 @@ def _removal_sites(before: str, source: str) -> List[Tuple[Mutation, str]]:
                 group.append(i + 1)
                 continue
             if has_code(group):
-                removed.append((group, at))
+                removed.append((group, at, paired[i] if i < i2 else j2))
             group = []
             if i < i2:
                 at = paired[i] + 1
     sites = []
-    for rows, at in removed:
+    for rows, at, end in removed:
         block = [old[row - 1] for row in rows]
         target = new[:at] + block + new[at:]
         shape = [line.strip() for line in block]
@@ -1652,6 +1660,10 @@ def _removal_sites(before: str, source: str) -> List[Tuple[Mutation, str]]:
             first = copies[0]
             shift = len(block) if first >= at else 0
             del target[first + shift:first + shift + len(shape)]
+        elif not _parses(target):
+            # A condition traded for another, put back beside it, is two headers
+            # in a row and no test runs: it goes back in place of what replaced it.
+            target = new[:at] + block + new[end:]
         label = "<put back> " + next(line.strip() for line in block if line.strip())
         sites.append((_splice(new, target), label))
     return sites
