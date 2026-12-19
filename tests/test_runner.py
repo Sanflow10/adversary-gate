@@ -663,7 +663,8 @@ class TestResourceLimits(unittest.TestCase):
         self.assertEqual(
             calls,
             [
-                ("CPU", (7, 7)),
+                # A second between soft and hard: SIGXCPU names the limit (4.1.0).
+                ("CPU", (7, 8)),
                 ("AS", (1024, 1024)),
                 # Core dumps off unconditionally: an untrusted test should not
                 # be able to drop a file the operator then has to go find.
@@ -673,6 +674,14 @@ class TestResourceLimits(unittest.TestCase):
                 ("NPROC", (512, 512)),
             ],
         )
+
+    def test_the_cpu_grace_stays_under_an_inherited_hard_limit(self):
+        for hard, expected in ((7, (7, 7)), (8, (7, 8)), (5, (5, 5))):
+            with self.subTest(hard=hard):
+                fake, calls = self._fake_resource(hard={"CPU": hard})
+                with mock.patch.object(runner, "resource", fake):
+                    _limit_resources(7, None, 2048, 33, 512)()
+                self.assertIn(("CPU", expected), calls)
 
     def test_nproc_is_skipped_where_the_platform_lacks_it(self):
         fake, calls = self._fake_resource(include_nproc=False)
