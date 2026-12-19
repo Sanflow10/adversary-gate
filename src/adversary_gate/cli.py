@@ -740,10 +740,10 @@ def _aggression(value: str) -> str:
     return value
 
 
-def _diff_rows(args: argparse.Namespace) -> Optional[Dict[str, Set[int]]]:
+def _diff_rows(args: argparse.Namespace) -> Dict[str, Set[int]]:
     # The rows ``--diff`` counts as changed, by file: the ones coverage judges.
     if not args.diff:
-        return None
+        return {}
     return validate_diff(Path(args.diff).read_text(encoding="utf-8", errors="replace"))
 
 

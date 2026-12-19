@@ -9,6 +9,7 @@ moved past another is written on one row in one and on the next in the other.
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import io
 import json
@@ -16,6 +17,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -95,7 +97,6 @@ class TestAHeaderThatRan(unittest.TestCase):
         text = strength.canary_source(GRADE_PATCH, {4}, witness="calc.py", sites_out=so)
         self.assertIn("    else:\n        " + strength._PROBE, text)
         self.assertEqual(sorted(map(frozenset, so.values())), [frozenset({4})] * 2)
-        import ast
         self.assertEqual(ast.dump(strength._WithoutProbes().visit(ast.parse(text))),
                          ast.dump(ast.parse(GRADE_PATCH)))
 
@@ -108,6 +109,101 @@ class TestAHeaderThatRan(unittest.TestCase):
         lines = text.split("\n")
         self.assertTrue(lines[1].startswith("    " + strength._PROBE), lines[1])
         self.assertIn(frozenset({2}), map(frozenset, so.values()))
+
+
+def _headers(source: str, row: int):
+    tree = ast.parse(source)
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    return strength._header_sites(tree, source.split("\n"), row, parents, strength._module_head(tree))
+
+
+CHAIN = ("def g(x):\n    if x > 3:\n        return 'a'\n    elif x > 2:\n        return 'b'\n"
+         "    elif x > 1:\n        return 'c'\n    else:\n        return 'd'\n")
+
+
+class TestWhereTheHeaderProbesGo(unittest.TestCase):
+    def test_an_if_gets_one_in_front_of_it(self):
+        self.assertEqual(_headers("def f(a):\n    if a:\n        return 1\n    return 2\n", 2),
+                         [("before", 2, "    ")])
+
+    def test_an_if_alone_in_an_else_is_no_elif(self):
+        source = ("def f(a, b):\n    if a:\n        return 1\n    else:\n        if b:\n"
+                  "            return 2\n    return 3\n")
+        self.assertEqual(_headers(source, 5), [("before", 5, "        ")])
+
+    def test_a_statement_whose_text_starts_like_elif_is_none(self):
+        source = "def f(a):\n    if a:\n        x = 1\n    else:\n        elifant = 2\n"
+        tree = ast.parse(source)
+        parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+        assign = tree.body[0].body[0].orelse[0]
+        self.assertFalse(strength._is_elif(assign, parents, source.split("\n")))
+
+    def test_the_else_row_is_no_header(self):
+        source = "def f(x):\n    if x:\n        return 1\n    else:\n        return 2\n"
+        self.assertEqual(_headers(source, 4), [])
+
+    def test_each_later_branch_and_the_else(self):
+        self.assertEqual(_headers(CHAIN, 4), [("before", 7, "        "), ("before", 9, "        ")])
+
+    def test_a_branch_on_its_header_line_is_skipped(self):
+        source = CHAIN.replace("    elif x > 1:\n        return 'c'\n", "    elif x > 1: return 'c'\n")
+        self.assertEqual(_headers(source, 4), [("before", 8, "        ")])
+
+    def test_an_else_on_its_line_is_skipped(self):
+        source = CHAIN.replace("    else:\n        return 'd'\n", "    else: return 'd'\n")
+        self.assertEqual(_headers(source, 4), [("before", 7, "        ")])
+
+    def test_the_else_added_takes_the_branch_indent(self):
+        source = "def g(x):\n  if x > 2:\n    return 'a'\n  elif x > 1:\n    return 'b'\n"
+        self.assertEqual(_headers(source, 4), [("else", 5, "  \0    ")])
+
+    def test_after_a_branch_on_its_header_line_the_else_is_indented_once(self):
+        source = ("def g(x):\n    if x > 3:\n        return 'a'\n    elif x > 2:\n        return 'b'\n"
+                  "    elif x > 1: return 'c'\ny = 1\n")
+        self.assertEqual(_headers(source, 4), [("else", 6, "    \0        ")])
+
+    def test_a_branch_after_a_condition_on_two_lines_is_indented_once(self):
+        source = "def g(x, y):\n    if x:\n        return 'a'\n    elif (y and\n          x): return 'b'\n"
+        self.assertEqual(_headers(source, 4), [("else", 5, "    \0        ")])
+
+
+class TestTheCopyWithProbes(unittest.TestCase):
+    def test_a_probe_with_no_witness_assigns_zero(self):
+        text = strength.canary_source("def k(a):\n    return a + 1\n", {2})
+        self.assertIn(f"{strength._PROBE} = 0; del {strength._PROBE}", text)
+
+    def test_a_docstring_alone_keeps_its_probe_after_it(self):
+        text = strength.canary_source('def f():\n    """Doc."""\n', {2})
+        lines = text.split("\n")
+        self.assertTrue(lines[1].startswith('    """Doc."""'), lines)
+        self.assertTrue(lines[2].startswith("    " + strength._PROBE), lines)
+
+    def test_a_moved_row_with_no_place_for_a_probe_is_left_out(self):
+        text = strength.canary_source("def h(): return 1\n\n\ndef k(a):\n    return a + 1\n", {5},
+                                      also={1})
+        self.assertEqual(text.count(strength._PROBE), 2)  # one probe: the name, then ``del``
+
+    def test_the_rows_each_probe_stands_for_are_given(self):
+        so = {}
+        strength.canary_source("def k(a):\n    return a + 1\n", {2}, sites_out=so)
+        self.assertEqual(so, {"0": {2}})
+
+    def test_no_copy_that_is_the_patch_plus_probes_is_unavailable(self):
+        with mock.patch.object(strength, "_with_probes", return_value=None):
+            with self.assertRaises(strength.CanaryUnavailable):
+                strength.canary_source("def k(a):\n    return a + 1\n", {2})
+
+    def test_probes_that_do_not_parse_give_no_copy(self):
+        source = "def f():\n    return 1\n"
+        lines = source.split("\n")
+        self.assertIsNone(strength._with_probes(lines, {("before", 2): "  "}, {("before", 2): {2}},
+                                                None, ast.parse(source)))
+
+    def test_a_copy_that_differs_by_more_than_the_probes_is_none(self):
+        source = "def f():\n    return 1\n"
+        lines = source.split("\n")
+        self.assertIsNone(strength._with_probes(lines, {("before", 2): "    x = 2; "}, {("before", 2): {2}},
+                                                None, ast.parse(source)))
 
 
 class TestTheRowsTheDiffCounts(unittest.TestCase):
