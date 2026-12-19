@@ -107,7 +107,9 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
   the patch wrote gets a mutant; a line it removed got none, so a removal no
   claim looked at was never judged. Each block of code a patch removes now
   gets a mutant that puts it back where it was (a block the patch moved goes
-  back, and the copy it wrote is taken out). When no claim fails, nothing
+  back, and the copy it wrote is taken out; a condition traded for one unlike
+  it goes back in its place, since beside it the two headers would stop every
+  test). When no claim fails, nothing
   showed the removal mattered: like a branch no claim takes, that survivor
   makes the answer `INCONCLUSIVE`, and the reason names it with `<put back>`.
   A line changed in place (alike enough to the one it replaced), a whole
