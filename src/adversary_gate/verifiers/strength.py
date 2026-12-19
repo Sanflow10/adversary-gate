@@ -1096,7 +1096,11 @@ def _header_sites(tree: ast.AST, lines: List[str], row: int, parents: dict, head
     placed leaves the row to the probe in its block, as before.
     """
     node = _innermost(tree, row)
-    if not isinstance(node, _EVALUATED) or not node.body or not node.lineno <= row < node.body[0].lineno:
+    if not isinstance(node, _EVALUATED):
+        return []
+    # A ``match`` has its cases where the others have a block.
+    inner = [case.pattern for case in node.cases] if hasattr(ast, "Match") and isinstance(node, ast.Match) else node.body
+    if not inner or not node.lineno <= row < inner[0].lineno:
         return []
     sites = []
     if not _is_elif(node, parents, lines):
@@ -1541,11 +1545,118 @@ def _new_name_sites(source: str, before: str, row: int) -> List[Mutation]:
 
 def _unborn_rows(entries: Iterable[Mapping[str, Any]]) -> List[Tuple[str, int]]:
     """``(file, line)`` of each line whose every mutant was stillborn."""
-    by_row: Dict[Tuple[str, int], List[object]] = {}
+    # A removal put back is judged on its own: the lines written beside it
+    # do not speak for it.
+    by_row: Dict[Tuple[str, int, bool], List[object]] = {}
     for m in entries:
         if m.get("result") != "no-op":
-            by_row.setdefault((m["file"], m["line"]), []).append(m.get("result"))
-    return sorted(row for row, results in by_row.items() if all(r == "stillborn" for r in results))
+            by_row.setdefault((m["file"], m["line"], m.get("kind") == "removal"), []).append(m.get("result"))
+    return sorted({(rel, line) for (rel, line, _), results in by_row.items()
+                   if all(r == "stillborn" for r in results)})
+
+
+#: What a removed statement may be without a test being asked to notice it:
+#: a definition no code calls any more fails the suite where it is still
+#: called, an import or a ``pass`` carries nothing, a docstring is text.
+_REMOVAL_INERT = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Import, ast.ImportFrom,
+                  ast.Pass)
+#: How alike a removed line and a written one must be to count as one line
+#: changed rather than one removed and one written (git's rename threshold).
+_SAME_LINE = 0.5
+
+
+def _splice(lines: List[str], target: List[str]) -> Mutation:
+    """The one splice :func:`_apply` makes to turn ``lines`` into ``target``."""
+    head = 0
+    while head < min(len(lines), len(target)) and lines[head] == target[head]:
+        head += 1
+    tail = 0
+    while (tail < min(len(lines), len(target)) - head
+           and lines[len(lines) - 1 - tail] == target[len(target) - 1 - tail]):
+        tail += 1
+    middle = target[head:len(target) - tail]
+    if head + tail == len(lines):  # nothing of ``lines`` goes: an insertion
+        if head == len(lines):
+            return ((head, len(lines[-1])), (head, len(lines[-1])), "\n" + "\n".join(middle))
+        return ((head + 1, 0), (head + 1, 0), "".join(line + "\n" for line in middle))
+    last = len(lines) - tail
+    return ((head + 1, 0), (last, len(lines[last - 1])), "\n".join(middle))
+
+
+def _removal_sites(before: str, source: str) -> List[Tuple[int, Mutation, str]]:
+    """``(row, mutation, label)`` putting back each block of code the patch removed.
+
+    A line the patch wrote gets a mutant; a line it removed got nothing, so a
+    patch that removed a check beside a well-tested addition merged while no
+    claim looked at the removal (4.1.0). Its mutant puts the block back where
+    it was: when no claim fails, nothing showed the removal mattered. A block
+    the patch moved goes back to where it was, the copy it wrote taken out. A
+    line changed in place -- alike enough to the one it replaced -- is one the
+    patch wrote, and its own mutants judge it.
+    """
+    old, new = before.split("\n"), source.split("\n")
+    try:
+        old_tree = ast.parse(before)
+    except (SyntaxError, ValueError):
+        return []
+    inert = [set(range(node.lineno, (node.end_lineno or node.lineno) + 1))
+             for node in ast.walk(old_tree)
+             if isinstance(node, _REMOVAL_INERT) or (
+                 isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
+                 and isinstance(node.value.value, str))]
+
+    def has_code(group: List[int]) -> bool:  # 1-based rows of ``old``
+        # A definition counts as inert only when the whole of it went.
+        gone = set(group)
+        skip = set().union(*(span for span in inert if span <= gone))
+        return any(old[row - 1].strip() and not old[row - 1].strip().startswith("#")
+                   and row not in skip for row in group)
+
+    removed: List[Tuple[List[int], int]] = []  # (old rows, where they go back: index in ``new``)
+    written: List[Tuple[int, int]] = []  # blocks of ``new`` with no line they replaced
+    matcher = difflib.SequenceMatcher(None, old, new, autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "insert":
+            written.append((j1, j2))
+        if tag not in ("delete", "replace"):
+            continue
+        # One-to-one, in order: a removed line is one no written line resembles.
+        paired: Dict[int, int] = {}
+        j = j1
+        for i in range(i1, i2):
+            for k in range(j, j2):
+                if difflib.SequenceMatcher(None, old[i].strip(), new[k].strip()).ratio() >= _SAME_LINE:
+                    paired[i], j = k, k + 1
+                    break
+        unpaired_new = [k for k in range(j1, j2) if k not in paired.values()]
+        if unpaired_new:
+            written.append((unpaired_new[0], unpaired_new[-1] + 1))
+        group: List[int] = []
+        at = j1
+        for i in range(i1, i2 + 1):
+            if i < i2 and i not in paired:
+                group.append(i + 1)
+                continue
+            if has_code(group):
+                removed.append((group, at))
+            group = []
+            if i < i2:
+                at = paired[i] + 1
+    sites = []
+    for rows, at in removed:
+        block = [old[row - 1] for row in rows]
+        target = new[:at] + block + new[at:]
+        shape = [line.strip() for line in block]
+        copies = [first for begin, stop in written for first in range(begin, stop - len(shape) + 1)
+                  if [line.strip() for line in new[first:first + len(shape)]] == shape]
+        if copies:
+            # Moved: the copy it wrote goes, the block goes back.
+            first = copies[0]
+            shift = len(block) if first >= at else 0
+            del target[first + shift:first + shift + len(shape)]
+        label = "<put back> " + next(line.strip() for line in block if line.strip())
+        sites.append((min(at + 1, len(new)), _splice(new, target), label))
+    return sites
 
 
 def _char_col(lines: List[str], row: int, byte_col: int) -> int:
@@ -1870,6 +1981,9 @@ def measure_mutation_score(
     coarse: set = set()
     #: Branch sites (:func:`_branch_sites`): real mutants, labelled apart.
     branchy: set = set()
+    #: Removals put back (:func:`_removal_sites`), with what each puts back.
+    #: They run as branch sites do, all of them, and count as statements do.
+    removals: Dict[Tuple[str, Mutation], str] = {}
     #: Changed files that are not UTF-8 on either side. They were skipped in
     #: silence, so their change was never mutated and the score of the other
     #: files stood for the whole patch: a ``# -*- coding: latin-1 -*-`` module
@@ -1904,6 +2018,12 @@ def measure_mutation_score(
             continue
         originals[rel] = source
         befores[rel] = before
+        # A file copied from one the patch kept removed nothing from the code.
+        copied = rel in pairing and (patch_dir / str(pairing[rel]["paired_with"])).exists()
+        for row, site, label in ([] if copied else _removal_sites(before, source)):
+            by_line.setdefault((rel, row), []).append(site)
+            branchy.add((rel, site))
+            removals[(rel, site)] = label
         edited = changed_lines(before, source)
         if not edited:
             # Only lines removed: nothing the patch wrote is left to break. Said
@@ -2196,12 +2316,13 @@ def measure_mutation_score(
         for rel, (start, end, replacement) in plan:
             original = originals[rel]
             mutant_source = "\n".join(_apply(original.split("\n"), start, end, replacement))
+            key = (rel, (start, end, replacement))
             entry: Dict[str, object] = {
                 "file": rel,
                 "line": start[0],
-                "replaces": replacement or "<deleted>",
-                "kind": ("statement" if (rel, (start, end, replacement)) in coarse
-                         else "branch" if (rel, (start, end, replacement)) in branchy else "operator"),
+                "replaces": removals.get(key) or replacement or "<deleted>",
+                "kind": ("removal" if key in removals else "statement" if key in coarse
+                         else "branch" if key in branchy else "operator"),
             }
             detail["mutants"].append(entry)  # type: ignore[union-attr]
             if mutant_source == original:
@@ -2369,16 +2490,24 @@ def measure_mutation_score(
     # with ``value(0)`` changed; ``return a`` -> ``return b`` merged beside a
     # tested line). The ratio stays what the operator mutants measured -- these
     # never enter it, so they cannot pad it -- and it is not strong.
-    hidden = [m for m in entries if m.get("kind") in ("branch", "statement")  # type: ignore[union-attr]
+    hidden = [m for m in entries if m.get("kind") in ("branch", "statement", "removal")  # type: ignore[union-attr]
               and m.get("result") == "survived"]
     if hidden:
         detail["blind_spots"] = [f"{m['file']}:{m['line']} -> {m['replaces']}" for m in hidden]
         shown = ", ".join(detail["blind_spots"][:5])  # type: ignore[index]
         more = f" (+{len(hidden) - 5} more)" if len(hidden) > 5 else ""
-        branch = any(m.get("kind") == "branch" for m in hidden)
+        kinds = {m.get("kind") for m in hidden}
+        if kinds == {"removal"}:
+            # Nothing the patch wrote is short; what it took out is unjudged.
+            return finish(
+                replace(result, blind_spots=len(hidden)),
+                f"code the patch removed is missed by no claim: putting it back changed "
+                f"nothing ({shown}{more}). No claim shows the removal mattered, so no other "
+                "mutant speaks for it",
+            )
         return finish(
             replace(result, blind_spots=len(hidden)),
-            ("a branch on a line the patch wrote is taken by no claim" if branch else
+            ("a branch on a line the patch wrote is taken by no claim" if "branch" in kinds else
              "a line the patch wrote is checked by no claim")
             + f": breaking it changed nothing ({shown}{more}). Line coverage counts that "
             "line as run, so no other mutant speaks for it",

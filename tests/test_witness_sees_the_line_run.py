@@ -100,6 +100,16 @@ class TestAHeaderThatRan(unittest.TestCase):
                          ast.dump(ast.parse(GRADE_PATCH)))
 
 
+    def test_a_match_subject_is_probed_in_front_of_it(self):
+        source = ("def f(x):\n    match x + 1:\n        case 2:\n            return 'one'\n"
+                  "        case _:\n            return 'other'\n")
+        so = {}
+        text = strength.canary_source(source, {2}, witness="calc.py", sites_out=so)
+        lines = text.split("\n")
+        self.assertTrue(lines[1].startswith("    " + strength._PROBE), lines[1])
+        self.assertIn(frozenset({2}), map(frozenset, so.values()))
+
+
 class TestTheRowsTheDiffCounts(unittest.TestCase):
     def test_a_line_moved_past_another_is_witnessed_on_the_row_the_diff_names(self):
         self.assertEqual(strength.changed_lines(APPLY, MOVED), {4})
