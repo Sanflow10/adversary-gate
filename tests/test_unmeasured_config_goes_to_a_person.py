@@ -21,7 +21,18 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from adversary_gate.cli import EXIT_INCONCLUSIVE, EXIT_MERGE, main  # noqa: E402
-from test_suite_red_on_both_sides import CALC, FIXED, NEW, OLD, _unified  # noqa: E402
+from test_suite_skip_sites import _unified  # noqa: E402
+
+CALC = "def price(n):\n    return n\n\n\ndef tax(n):\n    return n * 2\n"
+# Enough changed lines that every mutant killed clears the strength floor.
+FIXED = ("def price(n, count=1):\n    if count < 1:\n        raise ValueError(count)\n"
+         "    value = n * count\n    if count >= 10:\n        value = value - value // 10\n"
+         "    return value\n\n\ndef tax(n):\n    return n * 2\n")
+OLD = ("from pkg.calc import price, tax\n\n\ndef test_price():\n    assert price(3) == 3\n\n\n"
+       "def test_tax():\n    assert tax(3) == 6\n")
+NEW = ("import pytest\n\nfrom pkg.calc import price\n\n\ndef test_bulk():\n"
+       "    assert price(10, 10) == 90\n    assert price(10, 9) == 90\n    assert price(5) == 5\n"
+       "    with pytest.raises(ValueError):\n        price(5, 0)\n")
 
 
 def _gate(extra_base: dict, extra_patch: dict, unrun=()):
