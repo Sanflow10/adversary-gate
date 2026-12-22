@@ -238,19 +238,14 @@ def production_imported_tests(root: Optional[Path]) -> "frozenset[str]":
                     record("/".join([prefix, alias.name]) if prefix else alias.name)
                     bound[alias.asname or alias.name] = (
                         "/".join([prefix, alias.name]) if prefix else alias.name)
+        # ``importlib.import_module("tests.rates")``, or a loader given
+        # ``"tests/rates.py"``, with the name written out: the AST has it, so
+        # it counts. A name built at run time stays the open case SECURITY.md
+        # names.
+        for target in _loader_targets(tree):
+            record(_as_path(_written_out(target)))
+            record_package(_as_path(_written_out(target)))
         for node in ast.walk(tree):
-            # ``importlib.import_module("tests.rates")`` or ``__import__``
-            # with the name written out: the AST has it, so it counts. A name
-            # built at run time stays the open case SECURITY.md names.
-            if isinstance(node, ast.Call) and node.args:
-                func = node.func
-                called = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-                first = node.args[0]
-                if (called in ("import_module", "__import__")
-                        and isinstance(first, ast.Constant) and isinstance(first.value, str)):
-                    record(first.value.replace(".", "/"))
-                    record_package(first.value.replace(".", "/"))
-                continue
             if not isinstance(node, ast.Attribute):
                 continue
             names = []
@@ -270,8 +265,14 @@ def production_imported_tests(root: Optional[Path]) -> "frozenset[str]":
 
 
 #: Calls that load a module by a name worked out at run time.
-_LOADERS = frozenset({"import_module", "__import__", "spec_from_file_location", "run_path",
-                      "run_module", "load_source", "SourceFileLoader"})
+#: Each with the place and the keyword of the argument that says which: three
+#: of them take a name of the caller's choice first, and the file second.
+_LOADERS = {
+    "import_module": (0, "name"), "__import__": (0, "name"),
+    "run_module": (0, "mod_name"), "run_path": (0, "path_name"),
+    "spec_from_file_location": (1, "location"), "load_source": (1, "pathname"),
+    "SourceFileLoader": (1, "path"),
+}
 
 
 def _parse(path: Path) -> Optional[ast.AST]:
@@ -289,21 +290,38 @@ def _defines_a_test(tree: ast.AST) -> bool:
     )
 
 
-def _loads_by_computed_name(tree: ast.AST) -> bool:
+def _loader_targets(tree: ast.AST) -> list:
+    """What each call in ``tree`` to a loader loads; ``None`` where the call does not show it."""
+    targets = []
     for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and node.args:
-            func = node.func
-            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-            first = node.args[0]
-            if name in _LOADERS and not (isinstance(first, ast.Constant) and isinstance(first.value, str)):
-                return True
-    return False
+        called = getattr(node, "func", None)
+        place = _LOADERS.get(getattr(called, "attr", getattr(called, "id", "")))
+        if place:
+            given = dict(enumerate(node.args))
+            given.update({keyword.arg: keyword.value for keyword in node.keywords})
+            targets.append(given.get(place[0], given.get(place[1])))
+    return targets
+
+
+def _as_path(name: str) -> str:
+    """``tests.rates`` and ``tests/rates.py`` alike, as ``tests/rates``."""
+    return name.removesuffix(".py").strip(".").replace(".", "/")
+
+
+def _written_out(node: ast.AST) -> str:
+    """The string a literal holds, or ``""``: of all nodes, only a literal's ``value`` is a string."""
+    value = getattr(node, "value", None)
+    return value if isinstance(value, str) else ""
+
+
+def _loads_by_computed_name(tree: ast.AST) -> bool:
+    return any(not _written_out(target) for target in _loader_targets(tree))
 
 
 def _names_imported(rel: str, tree: ast.AST) -> set:
     """The modules ``tree`` names, as ``/`` paths: imports and loaders' written-out names."""
     pkg = rel.split("/")[:-1]
-    names = set()
+    names = {_written_out(target) for target in _loader_targets(tree)}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             names.update(alias.name.replace(".", "/") for alias in node.names)
@@ -321,11 +339,9 @@ def _names_imported(rel: str, tree: ast.AST) -> set:
             if name in _LOADERS and isinstance(first, ast.Constant) and isinstance(first.value, str):
                 names.add(first.value.replace(".", "/"))
         elif isinstance(node, ast.Assign) and any(
-                isinstance(t, ast.Name) and t.id == "pytest_plugins" for t in node.targets):
-            for sub in ast.walk(node.value):
-                if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
-                    names.add(sub.value.replace(".", "/"))
-    return {name.strip("/") for name in names if name}
+                getattr(target, "id", "") == "pytest_plugins" for target in node.targets):
+            names.update(_written_out(sub) for sub in ast.walk(node.value))
+    return {_as_path(name) for name in names}
 
 
 def added_tests_only_a_loader_reaches(baseline_dir: Path, patch_dir: Path) -> List[str]:
@@ -336,16 +352,19 @@ def added_tests_only_a_loader_reaches(baseline_dir: Path, patch_dir: Path) -> Li
     # that name. It ran as product and was judged as a test file the patch
     # added, which nothing measures. A test's data file (pylint's functional
     # inputs) has no such loader beside it and is left alone.
+    from adversary_gate.core.path_policy import _import_roots, in_virtualenv  # noqa: PLC0415 -- one rule
+
     base, patch = Path(baseline_dir), Path(patch_dir)
     rels = sorted(p.relative_to(patch).as_posix() for p in patch.rglob("*.py")
                   if p.is_file() and not p.is_symlink() and "__pycache__" not in p.parts)
+    # What a virtualenv in the project holds is not the patch's: its libraries
+    # load by computed names and ship test helpers of their own.
+    rels = [rel for rel in rels if not in_virtualenv(patch, rel)]
     trees = {rel: _parse(patch / rel) for rel in rels}
     changed_source = [rel for rel in rels if not is_test_path(rel) and trees[rel] is not None
                       and (not (base / rel).is_file() or (base / rel).read_bytes() != (patch / rel).read_bytes())]
     if not any(_loads_by_computed_name(trees[rel]) for rel in changed_source):
         return []
-    from adversary_gate.core.path_policy import _import_roots  # noqa: PLC0415 -- one rule
-
     roots = sorted(r for r in _import_roots(patch) if r)
     named = set()
     for rel, tree in trees.items():
