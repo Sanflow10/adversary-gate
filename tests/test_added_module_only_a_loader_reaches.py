@@ -126,6 +126,15 @@ class TestWhatCountsAsNamingIt(unittest.TestCase):
         named = LOADER + "\nR = spec_from_file_location('r', 'tests/rates.py')\n"
         self.assertEqual(_found(BASE, {"app.py": named, "tests/rates.py": HELPER}), [])
 
+    def test_the_callers_own_name_for_a_module_names_nothing(self):
+        # Two loaders take that name first. It can read like the module's own
+        # and still say nothing about which file the second argument loads.
+        for call in ("spec_from_file_location('tests.rates', n)", "SourceFileLoader('tests.rates', path=n)",
+                     "imp.load_source('tests.rates', n)"):
+            with self.subTest(call=call):
+                self.assertEqual(_found(BASE, {"app.py": f"def load(n):\n    return {call}\n",
+                                               "tests/rates.py": HELPER}), ["tests/rates.py"])
+
     def test_a_virtualenv_in_the_project_is_not_the_patchs(self):
         # ``uv`` keeps one in ``.venv``: its libraries load by computed names
         # and ship helpers under ``tests``, and the baseline has none of it.

@@ -332,12 +332,6 @@ def _names_imported(rel: str, tree: ast.AST) -> set:
                 mod = "/".join([*(pkg[: len(pkg) - up] if up <= len(pkg) else []), *([mod] if mod else [])])
             names.add(mod)
             names.update(f"{mod}/{alias.name}" if mod else alias.name for alias in node.names)
-        elif isinstance(node, ast.Call) and node.args:
-            func = node.func
-            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-            first = node.args[0]
-            if name in _LOADERS and isinstance(first, ast.Constant) and isinstance(first.value, str):
-                names.add(first.value.replace(".", "/"))
         elif isinstance(node, ast.Assign) and any(
                 getattr(target, "id", "") == "pytest_plugins" for target in node.targets):
             names.update(_written_out(sub) for sub in ast.walk(node.value))
