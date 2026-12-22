@@ -43,6 +43,14 @@ class TestTheNextSteps(unittest.TestCase):
                 self.assertEqual([s["flags"] for s in steps if s["action"] == "raise_limit"], flags)
         self.assertEqual(describe(-9), "killed (SIGKILL)")
 
+    def test_the_sigkill_step_says_why_and_no_more(self):
+        run = SimpleNamespace(baseline_exit_codes=[0], patch_exit_codes=[-9])
+        verdict = mock.Mock(outcome=Outcome.UNVERIFIED, outcome_run=run, reason="r")
+        steps = cli._next_steps(Decision.INCONCLUSIVE, [verdict], None, ARGS, coverage_ratio=1.0, mutation=None)
+        self.assertEqual([s["why"] for s in steps if s["action"] == "raise_limit"],
+                         ["a run of this claim was killed by SIGKILL: the CPU limit's hard end, "
+                          "or the system out of memory"])
+
 
 class TestTheRowsOfNoDiff(unittest.TestCase):
     def test_without_a_diff_there_are_none(self):

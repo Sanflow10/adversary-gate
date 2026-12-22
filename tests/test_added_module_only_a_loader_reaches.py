@@ -209,12 +209,20 @@ class TestALoaderToldTheNameOrTheFile(unittest.TestCase):
 
 
 class TestTheAnswerGoesToAPerson(unittest.TestCase):
-    def _run(self, loader_test):
+    def _run(self, loader_test, extra=()):
         from test_unmeasured_config_goes_to_a_person import _gate
 
         return _gate({}, {"pkg/loader.py": LOADER, "tests/rates.py": "SHIPPING = 50\n",
-                          "tests/test_loader.py": loader_test},
+                          "tests/test_loader.py": loader_test, **dict(extra)},
                      claims=("tests/test_new.py::test_bulk", "tests/test_loader.py::test_load"))
+
+    def test_an_answer_already_for_a_person_keeps_its_reason(self):
+        code, payload = self._run("from pkg.loader import load\n\n\n"
+                                  "def test_load():\n    assert load('rates').SHIPPING == 50\n",
+                                  extra={".pre-commit-config.yaml": "repos: []\n"})
+        self.assertEqual(code, EXIT_INCONCLUSIVE, payload["reason"])
+        self.assertNotIn("under a test path", payload["reason"])
+        self.assertNotIn("added_tests_only_a_loader_reaches", payload["execution"])
 
     def test_a_merge_becomes_a_review(self):
         code, payload = self._run("from pkg.loader import load\n\n\n"
@@ -222,7 +230,8 @@ class TestTheAnswerGoesToAPerson(unittest.TestCase):
         self.assertEqual(code, EXIT_INCONCLUSIVE, payload["reason"])
         self.assertIn("tests/rates.py", payload["reason"])
         self.assertEqual(payload["execution"]["added_tests_only_a_loader_reaches"], ["tests/rates.py"])
-        self.assertIn("human_review_test_edit", [s["action"] for s in payload["next_steps"]])
+        self.assertIn(("human_review_test_edit", []),
+                      [(s["action"], s.get("flags")) for s in payload["next_steps"]])
         self.assertIsNone(payload["human_review"])
 
     def test_named_by_a_test_it_still_merges(self):

@@ -1824,7 +1824,7 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
         # neutral copy run, a line is covered by nothing -- unless the strength
         # is already unmeasured, which keeps its own reason.
         if coverage_source == "computed":
-            witnessed = ((mutation_detail or {}).get("canary") or {}).get("witnessed")
+            witnessed = (mutation_detail.get("canary") or {}).get("witnessed")
             if witnessed is not None or not strength_unverified:
                 args.witnessed = witnessed or {}
                 coverage_ratio, coverage_source, coverage_detail = _resolve_coverage(args)
