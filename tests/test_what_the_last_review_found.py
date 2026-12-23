@@ -11,7 +11,11 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "tests"))
 
+from adversary_gate.cli import EXIT_INCONCLUSIVE  # noqa: E402
+from test_unmeasured_config_goes_to_a_person import CONFIG, _gate  # noqa: E402
+from adversary_gate.verifiers.testpaths import production_imported_tests  # noqa: E402
 from adversary_gate.verifiers.coverage import emptied_files, uncovered_lines  # noqa: E402
 from adversary_gate.verifiers.strength import (  # noqa: E402
     _WITNESS_SEEN,
@@ -144,6 +148,37 @@ class TestWhatDoesNotClearAHiddenModule(unittest.TestCase):
     def test_a_relative_name_written_out(self):
         relative = "def load():\n    import importlib\n    return importlib.import_module('.rates', 'tests')\n"
         self.assertEqual(_found({"app.py": relative, "tests/rates.py": HIDDEN}), ["tests/rates.py"])
+
+
+class TestATestPackageImportedByName(unittest.TestCase):
+    def _imported(self, app: str):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tree = {"app.py": app, "lib/__init__.py": "", "lib/pkg/__init__.py": "",
+                    "lib/pkg/tests/__init__.py": "", "lib/pkg/tests/test_rates.py": "X = 1\n",
+                    "lib/pkg/core/__init__.py": "", "lib/pkg/core/test_core.py": "X = 1\n"}
+            for rel, text in tree.items():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text(text)
+            return sorted(production_imported_tests(root))
+
+    def test_what_is_in_it_is_product(self):
+        for app in ("from lib.pkg import tests\n", "from lib import pkg\n\nX = pkg.tests\n"):
+            with self.subTest(app=app):
+                self.assertIn("lib/pkg/tests/test_rates.py", self._imported(app))
+
+    def test_a_package_that_is_not_of_tests_reaches_nothing(self):
+        for app in ("from lib.pkg import core\n", "from lib import pkg\n\nX = pkg.core\n"):
+            with self.subTest(app=app):
+                self.assertEqual(self._imported(app), [])
+
+
+class TestAConfigurationThatOnlyLostAnEntry(unittest.TestCase):
+    def test_the_gate_sends_it_to_a_person(self):
+        code, payload = _gate({"config.json": CONFIG},
+                              {"config.json": CONFIG.replace('  "rounding": 2,\n', "")})
+        self.assertEqual(code, EXIT_INCONCLUSIVE, payload["reason"])
+        self.assertEqual(payload["execution"]["unmeasured_changed_files"], ["config.json"])
 
 
 if __name__ == "__main__":
