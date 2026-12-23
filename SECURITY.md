@@ -120,6 +120,14 @@ them produces a `MERGE` it should not:
   loader). A module that builds that name at run time, or runs the text through
   a library the gate does not know, is not caught. Look twice at a patch whose
   code opens a document the same patch changed.
+- **Removing a whole definition is not judged.** The gate asks whether the
+  tests notice a removed statement. A function, class or method removed as a
+  whole (other than a `__double_underscore__` one) is read as cleanup, even
+  when a framework would have called it by itself. Have a person read every
+  definition a patch deletes.
+- **What a copy leaves behind is not judged.** Code copied to a new file is
+  judged as new code: the gate does not compare it with the file it came from.
+  Read a moved or copied module against its original.
 - **The evidence log is not tamper-evident.** `evidence.jsonl` is plain JSON
   lines, rotated at 20 MiB with the oldest file dropped; whoever can write it
   can edit it, and nothing in it shows that. Each decision record carries
