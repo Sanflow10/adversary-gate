@@ -128,5 +128,23 @@ def _found(patch: dict) -> list:
         return added_tests_only_a_loader_reaches(root / "baseline", root / "patch")
 
 
+class TestWhatDoesNotClearAHiddenModule(unittest.TestCase):
+    def test_the_patchs_own_test_naming_it(self):
+        test = "import tests.rates\n\n\ndef test_r():\n    assert tests.rates\n"
+        self.assertEqual(_found({"tests/rates.py": HIDDEN, "tests/test_rates.py": test}), ["tests/rates.py"])
+
+    def test_a_test_function_pytest_never_collects(self):
+        self.assertEqual(_found({"tests/rates.py": "def test_noop():\n    pass\n\n\n" + HIDDEN}), ["tests/rates.py"])
+        self.assertEqual(_found({"tests/test_rates.py": "def test_noop():\n    pass\n"}), [])
+
+    def test_a_package_init_with_code_in_it(self):
+        self.assertEqual(_found({"tests/plug/__init__.py": HIDDEN}), ["tests/plug/__init__.py"])
+        self.assertEqual(_found({"tests/plug/__init__.py": ""}), [])
+
+    def test_a_relative_name_written_out(self):
+        relative = "def load():\n    import importlib\n    return importlib.import_module('.rates', 'tests')\n"
+        self.assertEqual(_found({"app.py": relative, "tests/rates.py": HIDDEN}), ["tests/rates.py"])
+
+
 if __name__ == "__main__":
     unittest.main()
