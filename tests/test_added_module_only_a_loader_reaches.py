@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from adversary_gate.cli import EXIT_INCONCLUSIVE, EXIT_MERGE  # noqa: E402
+from adversary_gate.cli import EXIT_INCONCLUSIVE  # noqa: E402
 from adversary_gate.verifiers.testpaths import (  # noqa: E402
     added_tests_only_a_loader_reaches,
     production_imported_tests,
@@ -47,27 +47,29 @@ class TestWhichAddedModulesOnlyALoaderReaches(unittest.TestCase):
 
     def test_left_alone(self):
         cases = {
-            "named by a test": {"app.py": LOADER, "tests/rates.py": "SHIPPING = 50\n",
-                                "tests/test_rates.py": "from tests.rates import SHIPPING\n\n\n"
-                                                       "def test_s():\n    assert SHIPPING\n"},
-            "named by pytest_plugins": {"app.py": LOADER, "tests/rates.py": "SHIPPING = 50\n",
-                                        "tests/conftest.py": "pytest_plugins = ['tests.rates']\n"},
             "named in a loader call": {"app.py": LOADER + "\nR = importlib.import_module('tests.rates')\n",
                                        "tests/rates.py": "SHIPPING = 50\n"},
             "no loader in changed source (a test's data file)": {
                 "app.py": "def price(n):\n    return n + 1\n", "tests/functional/sample.py": "x = 1\n"},
             "the loader was there before": {"tests/rates.py": "SHIPPING = 50\n"},
-            "it defines a test": {"app.py": LOADER, "tests/rates.py": "def test_r():\n    pass\n"},
-            "named by a plain import": {"app.py": LOADER, "tests/rates.py": "SHIPPING = 50\n",
-                                        "tests/test_rates.py": "import tests.rates\n\n\ndef test_s():\n    assert tests.rates\n"},
-            "named by a relative import": {"app.py": LOADER, "tests/rates.py": "SHIPPING = 50\n",
-                                           "tests/test_rates.py": "from . import rates\n\n\ndef test_s():\n    assert rates\n"},
+            "it defines a test pytest collects": {"app.py": LOADER, "tests/test_rates.py": "def test_r():\n    pass\n"},
             "a conftest, which pytest loads": {"app.py": LOADER, "tests/sub/conftest.py": "X = 1\n"},
         }
         for name, patch in cases.items():
             with self.subTest(name):
                 base = {**BASE, "app.py": LOADER} if name == "the loader was there before" else BASE
                 self.assertEqual(_found(base, patch), [])
+
+    def test_named_by_a_file_that_was_there_before(self):
+        naming = {
+            "a test": ("tests/test_rates.py", "from tests.rates import SHIPPING\n\n\ndef test_s():\n    assert SHIPPING\n"),
+            "pytest_plugins": ("tests/conftest.py", "pytest_plugins = ['tests.rates']\n"),
+            "a plain import": ("tests/test_rates.py", "import tests.rates\n\n\ndef test_s():\n    assert tests.rates\n"),
+            "a relative import": ("tests/test_rates.py", "from . import rates\n\n\ndef test_s():\n    assert rates\n"),
+        }
+        for name, (rel, text) in naming.items():
+            with self.subTest(name):
+                self.assertEqual(_found({**BASE, rel: text}, {"app.py": LOADER, "tests/rates.py": "SHIPPING = 50\n"}), [])
 
     def test_a_loader_with_a_written_out_name_is_not_a_computed_one(self):
         app = "import importlib\nJ = importlib.import_module('json')\n"
@@ -90,7 +92,7 @@ class TestWhatCountsAsNamingIt(unittest.TestCase):
 
     def test_a_class_of_tests_is_a_test_module(self):
         text = "class TestRates:\n    def check(self):\n        pass\n"
-        self.assertEqual(_found(BASE, {"app.py": LOADER, "tests/rates.py": text}), [])
+        self.assertEqual(_found(BASE, {"app.py": LOADER, "tests/test_rates.py": text}), [])
 
     def test_a_string_that_is_not_a_name_names_nothing(self):
         # A path, not a module; another variable; an attribute and a tuple as targets.
@@ -144,8 +146,8 @@ class TestWhatCountsAsNamingIt(unittest.TestCase):
         self.assertEqual(_found(BASE, {**env, "app.py": LOADER, "tests/rates.py": HELPER}), ["tests/rates.py"])
 
     def test_pytest_plugins_in_a_tuple_beside_something_else(self):
-        self.assertEqual(_found(BASE, {"app.py": LOADER, "tests/rates.py": HELPER, "tests/conftest.py":
-                                       "import os\nos.x = pytest_plugins = ('tests.rates', None)\n"}), [])
+        base = {**BASE, "tests/conftest.py": "import os\nos.x = pytest_plugins = ('tests.rates', None)\n"}
+        self.assertEqual(_found(base, {"app.py": LOADER, "tests/rates.py": HELPER}), [])
 
     def test_relative_imports_are_read_from_where_they_are(self):
         deep = {"app.py": LOADER, "tests/a/__init__.py": "", "tests/a/b/__init__.py": ""}
@@ -163,19 +165,18 @@ class TestWhatCountsAsNamingIt(unittest.TestCase):
         for line, (rel, expected) in cases.items():
             with self.subTest(line=line):
                 text = line + "\n\n\ndef test_deep():\n    pass\n"
-                self.assertEqual(_found(BASE, {**deep, rel: HELPER, "tests/a/b/test_deep.py": text}), expected)
+                self.assertEqual(_found({**BASE, "tests/a/b/test_deep.py": text}, {**deep, rel: HELPER}), expected)
 
     def test_named_as_the_directory_of_the_tests_makes_it(self):
         # No ``__init__.py``: pytest puts ``tests/unit`` itself on sys.path.
-        patch = {"app.py": LOADER, "tests/unit/rates.py": HELPER,
-                 "tests/unit/test_rates.py": "import rates\n\n\ndef test_r():\n    assert rates\n"}
-        self.assertEqual(_found(BASE, patch), [])
+        base = {**BASE, "tests/unit/test_rates.py": "import rates\n\n\ndef test_r():\n    assert rates\n"}
+        self.assertEqual(_found(base, {"app.py": LOADER, "tests/unit/rates.py": HELPER}), [])
 
     def test_named_without_the_src_of_a_src_layout(self):
         base = {"src/pkg/__init__.py": "", "src/pkg/app.py": "X = 1\n", "src/pkg/tests/__init__.py": ""}
         named = {"check/test_it.py": "import pkg.tests.rates\n\n\ndef test_r():\n    assert pkg\n"}
         patch = {"src/pkg/app.py": LOADER, "src/pkg/tests/rates.py": HELPER}
-        self.assertEqual(_found(base, {**patch, **named}), [])
+        self.assertEqual(_found({**base, **named}, patch), [])
         self.assertEqual(_found(base, patch), ["src/pkg/tests/rates.py"])
 
     def test_a_link_and_a_cache_directory_are_not_read(self):
@@ -243,10 +244,11 @@ class TestTheAnswerGoesToAPerson(unittest.TestCase):
                       [(s["action"], s.get("flags")) for s in payload["next_steps"]])
         self.assertIsNone(payload["human_review"])
 
-    def test_named_by_a_test_it_still_merges(self):
+    def test_named_only_by_the_patchs_own_test_it_goes_to_a_person(self):
         code, payload = self._run("from pkg.loader import load\nfrom tests import rates\n\n\n"
                                   "def test_load():\n    assert load('rates').SHIPPING == rates.SHIPPING == 50\n")
-        self.assertEqual(code, EXIT_MERGE, payload["reason"])
+        self.assertEqual(code, EXIT_INCONCLUSIVE, payload["reason"])
+        self.assertEqual(payload["execution"]["added_tests_only_a_loader_reaches"], ["tests/rates.py"])
 
 
 if __name__ == "__main__":

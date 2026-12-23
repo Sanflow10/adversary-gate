@@ -311,7 +311,8 @@ def _as_path(name: str) -> str:
 def _written_out(node: ast.AST) -> str:
     """The string a literal holds, or ``""``: of all nodes, only a literal's ``value`` is a string."""
     value = getattr(node, "value", None)
-    return value if isinstance(value, str) else ""
+    # ``".rates"`` with a package beside it does not say which module: not written out.
+    return value if isinstance(value, str) and not value.startswith(".") else ""
 
 
 def _loads_by_computed_name(tree: ast.AST) -> bool:
@@ -338,6 +339,19 @@ def _names_imported(rel: str, tree: ast.AST) -> set:
     return {_as_path(name) for name in names}
 
 
+def _same(one: Path, other: Path) -> bool:
+    return one.is_file() and one.read_bytes() == other.read_bytes()
+
+
+def _collected(name: str) -> bool:
+    return name.startswith("test_") or name.endswith("_test.py")
+
+
+def _defines_something(tree: ast.AST) -> bool:
+    return any(isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+               for node in ast.walk(tree))
+
+
 def added_tests_only_a_loader_reaches(baseline_dir: Path, patch_dir: Path) -> List[str]:
     """Modules the patch added under a test path that only a name built at run time can reach (4.1.0)."""
     # Such a module defines no test and nothing names it -- no import, no
@@ -362,13 +376,19 @@ def added_tests_only_a_loader_reaches(baseline_dir: Path, patch_dir: Path) -> Li
     roots = sorted(r for r in _import_roots(patch) if r)
     named = set()
     for rel, tree in trees.items():
-        if tree is not None:
+        # A test the patch itself wrote does not speak for the module it brings.
+        if tree is not None and (rel in changed_source or not is_test_path(rel)
+                                 or _same(base / rel, patch / rel)):
             named |= _names_imported(rel, tree)
     found = []
     for rel in rels:
         name = PurePosixPath(rel).name
-        if ((base / rel).exists() or not is_test_path(rel) or name in ("conftest.py", "__init__.py")
-                or _declared(rel) or trees[rel] is None or _defines_a_test(trees[rel])):
+        if ((base / rel).exists() or not is_test_path(rel) or name == "conftest.py"
+                or _declared(rel) or trees[rel] is None
+                # pytest collects a test from these names; in any other file a
+                # ``test_`` function is never run.
+                or (_collected(name) and _defines_a_test(trees[rel]))
+                or (name == "__init__.py" and not _defines_something(trees[rel]))):
             continue
         mod = _module_path(rel)
         spellings = {mod, *(mod[len(r) + 1:] for r in roots if mod.startswith(r + "/"))}
