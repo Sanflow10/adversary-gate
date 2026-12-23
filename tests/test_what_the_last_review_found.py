@@ -11,7 +11,10 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "tests"))
 
+from adversary_gate.cli import EXIT_INCONCLUSIVE  # noqa: E402
+from test_unmeasured_config_goes_to_a_person import CONFIG, _gate  # noqa: E402
 from adversary_gate.verifiers.testpaths import production_imported_tests  # noqa: E402
 from adversary_gate.verifiers.coverage import emptied_files, uncovered_lines  # noqa: E402
 from adversary_gate.verifiers.strength import (  # noqa: E402
@@ -168,6 +171,14 @@ class TestATestPackageImportedByName(unittest.TestCase):
         for app in ("from lib.pkg import core\n", "from lib import pkg\n\nX = pkg.core\n"):
             with self.subTest(app=app):
                 self.assertEqual(self._imported(app), [])
+
+
+class TestAConfigurationThatOnlyLostAnEntry(unittest.TestCase):
+    def test_the_gate_sends_it_to_a_person(self):
+        code, payload = _gate({"config.json": CONFIG},
+                              {"config.json": CONFIG.replace('  "rounding": 2,\n', "")})
+        self.assertEqual(code, EXIT_INCONCLUSIVE, payload["reason"])
+        self.assertEqual(payload["execution"]["unmeasured_changed_files"], ["config.json"])
 
 
 if __name__ == "__main__":
