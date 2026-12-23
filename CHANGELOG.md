@@ -108,6 +108,15 @@ not here. Upgrade to 4.1 for them.
 > `--mutation-max 0` loses its diff coverage. A patch that removes code no
 > test depends on, such as an assignment nothing reads any more, gets
 > `INCONCLUSIVE` where it got `MERGE`.
+- **Removed code, covered lines and added test modules are read more
+  strictly.** Code turned into comments or into a string counts as removed, and
+  a removed `__double_underscore__` method is judged. A statement on the line of
+  its `else`, `elif`, `except` or `finally` counts as run only when that branch
+  ran. A data or configuration file that only lost entries goes to a person. A
+  module added under a test path is cleared by a name written in a source file
+  or in a test that was there before, not by a test the patch brings, so a new
+  test helper beside a loader that builds names goes to a person. A claim that
+  replaces functions of `os` no longer turns into `INCONCLUSIVE`.
 
 ## [3.0.20] — 2026-12-06
 
