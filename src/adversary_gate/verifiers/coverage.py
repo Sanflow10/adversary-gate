@@ -461,6 +461,20 @@ def uncovered_lines(diff_text: str, coverage_json: Path | Mapping, *,
             if lines - covered}
 
 
+def emptied_files(diff_text: str, coverage_json: Path | Mapping, *,
+                  baseline_root: Path, source_root: Path) -> list[str]:
+    """Judged files that changed with no line the ratio counts: entries taken out."""
+    _, judged, *_ = _judge(diff_text, coverage_json, source_root)
+
+    def entries(path: Path) -> list[str]:
+        text = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+        return [line.strip() for line in text.split("\n")
+                if line.strip() and not line.strip().startswith(("#", "//"))]
+
+    return sorted(name for name, (lines, _) in judged.items()
+                  if not lines and entries(baseline_root / name) != entries(source_root / name))
+
+
 def covered_diff_ratio(diff_text: str, coverage_json: Path | Mapping, *,
                        source_root: Path | None = None,
                        witnessed: Mapping[str, Iterable[int]] | None = None) -> DiffCoverage:

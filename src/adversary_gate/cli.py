@@ -49,6 +49,7 @@ from adversary_gate.sandbox.runner import (SandboxResult, build_target, resolve_
 from adversary_gate.verifiers.coverage import (
     UnparseableDiff,
     covered_diff_ratio,
+    emptied_files,
     hidden_text_diffs,
     uncovered_lines,
     validate_diff,
@@ -463,6 +464,19 @@ NEXT_STEP_ACTIONS = frozenset({
     "fix_code", "cover", "kill_mutant", "add_test", "human_review_test_edit",
     "raise_limit", "see_reason",
 })
+
+
+def _emptied(args) -> List[str]:
+    """Changed files the ratio judges that only lost lines: nothing of them to count."""
+    if not (args.diff and args.coverage_json):
+        return []
+    try:
+        diff_text = Path(args.diff).read_text(encoding="utf-8", errors="replace")
+        payload = json.loads(Path(args.coverage_json).read_text(encoding="utf-8"))
+        return emptied_files(diff_text, payload, baseline_root=Path(args.baseline),
+                             source_root=Path(args.patch))
+    except (OSError, ValueError):
+        return []
 
 
 def _uncovered(args) -> Dict[str, List[int]]:
@@ -2023,7 +2037,7 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
         # wrong value in one merged beside well-tested code. A person reviews
         # it, until something can witness that a test read the file.
         # After the files that act outside the tests, whose reason names more.
-        unmeasured = (sorted(name for name in _uncovered(args) if not name.endswith(".py"))
+        unmeasured = (sorted(name for name in {*_uncovered(args), *_emptied(args)} if not name.endswith(".py"))
                       if decision is Decision.MERGE else [])
         if unmeasured:
             execution["unmeasured_changed_files"] = unmeasured[:20]

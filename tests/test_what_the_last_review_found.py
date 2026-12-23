@@ -12,7 +12,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from adversary_gate.verifiers.coverage import uncovered_lines  # noqa: E402
+from adversary_gate.verifiers.coverage import emptied_files, uncovered_lines  # noqa: E402
 from adversary_gate.verifiers.strength import (  # noqa: E402
     _WITNESS_SEEN,
     _removal_sites,
@@ -88,6 +88,44 @@ class TestAProbeOnTheLineOfAnElse(unittest.TestCase):
     def test_a_test_that_patches_os_does_not_break_the_probe(self):
         seen = self._ran("def f():\n    return 1\n", 2, "f()", mock.patch.object(os, "open", None))
         self.assertEqual(seen, {2})
+
+
+class TestAFileThatOnlyLostLines(unittest.TestCase):
+    def _named(self, before: str, after: str, diff: str) -> tuple:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for side, text in (("base", before), ("patch", after)):
+                (root / side / "conf").mkdir(parents=True)
+                (root / side / "conf" / "block.yaml").write_text(text)
+            text = "--- a/conf/block.yaml\n+++ b/conf/block.yaml\n" + diff
+            emptied = emptied_files(text, {"files": {}}, baseline_root=root / "base", source_root=root / "patch")
+            return emptied, sorted(uncovered_lines(text, {"files": {}}, source_root=root / "patch"))
+
+    def test_an_entry_taken_out(self):
+        self.assertEqual(self._named("- a\n- b\n", "- a\n", "@@ -1,2 +1 @@\n - a\n-- b\n"),
+                         (["conf/block.yaml"], []))
+
+    def test_an_entry_commented_out_is_already_a_line_no_test_reads(self):
+        self.assertEqual(self._named("- a\n- b\n", "- a\n# - b\n", "@@ -1,2 +1,2 @@\n - a\n-- b\n+# - b\n"),
+                         ([], ["conf/block.yaml"]))
+
+    def test_a_comment_taken_out_changes_nothing(self):
+        self.assertEqual(self._named("# old\n- a\n", "- a\n", "@@ -1,2 +1 @@\n-# old\n - a\n"), ([], []))
+
+
+HIDDEN = "def rate(x):\n    return x\n"
+LOADS = "def load(n):\n    import importlib\n    return importlib.import_module('tests.' + n)\n"
+
+
+def _found(patch: dict) -> list:
+    base = {"app.py": "X = 1\n", "tests/__init__.py": ""}
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        for side, tree in (("baseline", base), ("patch", {**base, "app.py": LOADS, **patch})):
+            for rel, text in tree.items():
+                (root / side / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / side / rel).write_text(text)
+        return added_tests_only_a_loader_reaches(root / "baseline", root / "patch")
 
 
 if __name__ == "__main__":
