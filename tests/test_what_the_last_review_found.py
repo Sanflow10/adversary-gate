@@ -150,6 +150,37 @@ class TestWhatDoesNotClearAHiddenModule(unittest.TestCase):
         self.assertEqual(_found({"app.py": relative, "tests/rates.py": HIDDEN}), ["tests/rates.py"])
 
 
+class TestWhichNamesAreOfTests(unittest.TestCase):
+    def test_an_old_test_the_patch_edited_does_not_clear_it(self):
+        base = {"app.py": "X = 1\n", "tests/__init__.py": "",
+                "tests/test_old.py": "def test_o():\n    pass\n"}
+        patch = {"app.py": LOADS, "tests/rates.py": HIDDEN,
+                 "tests/test_old.py": "from tests import rates\n\n\ndef test_o():\n    assert rates\n"}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for side, tree in (("baseline", base), ("patch", {**base, **patch})):
+                for rel, text in tree.items():
+                    (root / side / rel).parent.mkdir(parents=True, exist_ok=True)
+                    (root / side / rel).write_text(text)
+            self.assertEqual(added_tests_only_a_loader_reaches(root / "baseline", root / "patch"),
+                             ["tests/rates.py"])
+
+    def test_the_other_name_pytest_collects(self):
+        self.assertEqual(_found({"app.py": LOADS, "tests/rates_test.py": "def test_r():\n    pass\n"}), [])
+
+    def test_a_collected_name_with_no_test_in_it(self):
+        self.assertEqual(_found({"app.py": LOADS, "tests/test_rates.py": HIDDEN}), ["tests/test_rates.py"])
+
+    def test_a_package_named_as_one_of_tests(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for rel, text in {"app.py": "from lib import testing\n", "lib/__init__.py": "",
+                              "lib/testing/__init__.py": "", "lib/testing/test_rates.py": "X = 1\n"}.items():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text(text)
+            self.assertIn("lib/testing/test_rates.py", production_imported_tests(root))
+
+
 class TestATestPackageImportedByName(unittest.TestCase):
     def _imported(self, app: str):
         with tempfile.TemporaryDirectory() as directory:

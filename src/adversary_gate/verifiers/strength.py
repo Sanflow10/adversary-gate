@@ -1663,7 +1663,7 @@ def _removal_sites(before: str, source: str) -> List[Tuple[Mutation, str]]:
     written: List[Tuple[int, int]] = []  # blocks of ``new`` with no line they replaced
     matcher = difflib.SequenceMatcher(None, a, b, autojunk=False)
     # An insertion is a hunk with no old line: all of it is written.
-    for _, i1, i2, j1, j2 in (op for op in matcher.get_opcodes() if op[0] != "equal"):
+    for _, i1, i2, j1, j2 in matcher.get_opcodes():  # an equal hunk pairs every line
         # One-to-one, in order: a removed line is one no written line resembles.
         paired: Dict[int, int] = {}
         j = j1
