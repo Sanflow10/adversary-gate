@@ -872,12 +872,13 @@ def _witness_value(rel: str, index: int) -> str:
     key = f"{rel}\t{index}"
     flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
     target = "../" * rel.count("/") + _WITNESS
+    system = f"__import__({os.name!r})"  # ``posix``, which patching ``os`` leaves alone
     return (
         f'(__import__("sys").__dict__.setdefault({_WITNESS_SEEN!r}, set()).__contains__({key!r}) or '
         f'(__import__("sys").__dict__[{_WITNESS_SEEN!r}].add({key!r}), '
         f'(lambda o, f: (o.write(f, {(key + chr(10)).encode()!r}), o.close(f)))('
-        f'__import__("os"), __import__("os").open(__import__("os").path.join('
-        f'__import__("os").path.dirname(__file__), {target!r}), {flags}, 0o600))))'
+        f'{system}, {system}.open(__file__.rsplit({os.sep!r}, 1)[0] + {os.sep + target!r}, '
+        f'{flags}, 0o600))))'
     )
 
 
@@ -1039,6 +1040,12 @@ def _before(node: ast.AST, row: int, lines: List[str], parents: dict, head: list
             if any(starter is item for item in head):  # ``from __future__ import x; y = 1``
                 return ("after", head[-1].end_lineno, "")
             line = lines[starter.lineno - 1]
+            head_of_block = line[:_char_col(lines, starter.lineno, starter.col_offset)].strip()
+            if (starter.lineno == node.lineno and head_of_block.endswith(":")
+                    and head_of_block.startswith(("else", "except", "finally", "case ", "elif "))):
+                # In front of the whole ``if`` or ``try`` it would show that one ran,
+                # not this branch: it goes on the line, after the colon.
+                return ("inline", starter.lineno, str(head_of_block.count(":")))
             if (_clean_start(line, starter.col_offset)
                     and not line[starter.col_offset:].startswith("elif")
                     and not _is_docstring(starter, holder)):  # ``"""doc"""; x = 1``
@@ -1276,16 +1283,22 @@ def _with_probes(lines: List[str], sites: Mapping[Tuple[str, int], str],
     # With ``witness`` (the file's path), each probe also records that it ran (4.1.0).
     # At one place an added ``else`` comes first, right after the block it closes.
     inserts = []
+    probed = list(lines)
     stands_for: Dict[str, set] = {}
     for index, (side, at) in enumerate(sites):
         value = "0" if witness is None else _witness_value(witness, index)
         stands_for[str(index)] = set(rows_at[(side, at)])
-        if side == "else":
+        if side == "inline":  # ``sites`` holds how many colons the block's head has
+            cut = -1
+            for _ in range(int(sites[(side, at)])):
+                cut = probed[at - 1].index(":", cut + 1)
+            line = probed[at - 1]
+            probed[at - 1] = f"{line[:cut + 1]} {_probe_line(value)};{line[cut + 1:]}"
+        elif side == "else":
             outer, inner = sites[(side, at)].split("\0")
             inserts.append((at, 0, f"{outer}else:\n{inner}{_probe_line(value)}"))
         else:
             inserts.append((at if side == "after" else at - 1, 1, sites[(side, at)] + _probe_line(value)))
-    probed = list(lines)
     for index, _, text in sorted(inserts, reverse=True):
         probed.insert(index, text)
     result = "\n".join(probed)
@@ -1569,6 +1582,11 @@ _REMOVAL_INERT = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Impor
 _SAME_LINE = 0.5
 
 
+def _is_dunder(node: ast.AST) -> bool:
+    name = getattr(node, "name", "")
+    return name.startswith("__") and name.endswith("__")
+
+
 def _splice(lines: List[str], target: List[str]) -> Mutation:
     # The one splice :func:`_apply` makes to turn ``lines`` into ``target``.
     head = 0
@@ -1595,6 +1613,15 @@ def _parses(lines: List[str]) -> bool:
     return True
 
 
+def _code_rows(lines: List[str], tree: Optional[ast.AST]) -> List[int]:
+    """The 0-based rows that hold code: not blank, a comment or a string left on its own."""
+    text = {row for node in (ast.walk(tree) if tree else ())
+            if isinstance(node, ast.Expr) and isinstance(getattr(node.value, "value", None), str)
+            for row in range(node.lineno - 1, node.end_lineno)}
+    return [row for row, line in enumerate(lines)
+            if row not in text and line.strip() and not line.strip().startswith("#")]
+
+
 def _removal_sites(before: str, source: str) -> List[Tuple[Mutation, str]]:
     # ``(mutation, label)`` putting back each block of code the patch removed.
     #
@@ -1610,20 +1637,31 @@ def _removal_sites(before: str, source: str) -> List[Tuple[Mutation, str]]:
         old_tree = ast.parse(before)
     except (SyntaxError, ValueError):
         return []
+    try:
+        new_tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        new_tree = None
+    # Compared as code alone: a guard turned into comments, or closed inside a
+    # string, is gone, however alike or unchanged its text reads.
+    old_rows, new_rows = _code_rows(old, old_tree), _code_rows(new, new_tree)
+    a, b = [old[row] for row in old_rows], [new[row] for row in new_rows]
+
+    def real(at: int) -> int:  # where in ``new`` the ``at``-th code line is
+        return new_rows[at] if at < len(new_rows) else (new_rows[-1] + 1 if new_rows else 0)
+
     inert = [set(range(node.lineno, node.end_lineno + 1)) for node in ast.walk(old_tree)
-             if isinstance(node, _REMOVAL_INERT)
+             if isinstance(node, _REMOVAL_INERT) and not _is_dunder(node)
              or isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)]
 
     def has_code(group: List[int]) -> bool:  # 1-based rows of ``old``
         # A definition counts as inert only when the whole of it went.
         gone = set(group)
         skip = set().union(*(span for span in inert if span <= gone))
-        return any(old[row - 1].strip() and not old[row - 1].strip().startswith("#")
-                   and row not in skip for row in group)
+        return any(row not in skip for row in group)
 
     removed: List[Tuple[List[int], int, int]] = []  # (old rows, where they go back, end of what replaced them)
     written: List[Tuple[int, int]] = []  # blocks of ``new`` with no line they replaced
-    matcher = difflib.SequenceMatcher(None, old, new, autojunk=False)
+    matcher = difflib.SequenceMatcher(None, a, b, autojunk=False)
     # An insertion is a hunk with no old line: all of it is written.
     for _, i1, i2, j1, j2 in (op for op in matcher.get_opcodes() if op[0] != "equal"):
         # One-to-one, in order: a removed line is one no written line resembles.
@@ -1631,26 +1669,26 @@ def _removal_sites(before: str, source: str) -> List[Tuple[Mutation, str]]:
         j = j1
         for i in range(i1, i2):
             for k in range(j, j2):
-                if difflib.SequenceMatcher(None, old[i].strip(), new[k].strip()).ratio() >= _SAME_LINE:
+                if difflib.SequenceMatcher(None, a[i].strip(), b[k].strip()).ratio() >= _SAME_LINE:
                     paired[i], j = k, k + 1
                     break
         unpaired_new = [k for k in range(j1, j2) if k not in paired.values()]
         if unpaired_new:
-            written.append((unpaired_new[0], unpaired_new[-1] + 1))
+            written.append((new_rows[unpaired_new[0]], new_rows[unpaired_new[-1]] + 1))
         group: List[int] = []
         at = j1
         for i in range(i1, i2 + 1):
             if i < i2 and i not in paired:
-                group.append(i + 1)
+                group.append(old_rows[i] + 1)
                 continue
             if has_code(group):
-                removed.append((group, at, paired[i] if i < i2 else j2))
+                removed.append((group, real(at), real(paired[i] if i < i2 else j2)))
             group = []
             if i < i2:
                 at = paired[i] + 1
     sites = []
     for rows, at, end in removed:
-        block = [old[row - 1] for row in rows]
+        block = old[rows[0] - 1:rows[-1]]
         target = new[:at] + block + new[at:]
         shape = [line.strip() for line in block]
         copies = [first for begin, stop in written for first in range(begin, stop - len(shape) + 1)
