@@ -21,6 +21,7 @@ from adversary_gate.verifiers.coverage import emptied_files, uncovered_lines  # 
 from adversary_gate.verifiers.strength import (  # noqa: E402
     _WITNESS_SEEN,
     _removal_sites,
+    _splice,
     canary_source,
     read_witness,
 )
@@ -44,6 +45,28 @@ class TestARemovalThatDoesNotLookLikeOne(unittest.TestCase):
     def test_a_guard_closed_inside_a_string(self):
         quoted = AUTH.replace(GUARD, '    """\n' + GUARD + '    """\n')
         self.assertEqual(_labels(AUTH, quoted), self.PUT_BACK)
+
+    def test_a_guard_kept_as_the_text_of_a_variable(self):
+        for opening in ('    _g = """\n', '    _g = f"""\n', '    _g = b"""\n'):
+            with self.subTest(opening=opening):
+                quoted = AUTH.replace(GUARD, opening + GUARD + '    """\n')
+                self.assertEqual(_labels(AUTH, quoted), self.PUT_BACK)
+
+    def test_putting_the_guard_back_leaves_the_text_that_quotes_it(self):
+        quoted = AUTH.replace(GUARD, '    _g = """\n' + GUARD + '    """\n')
+        target = AUTH.split("\n")[:3] + quoted.split("\n")[1:]
+        self.assertEqual([m for m, _ in _removal_sites(AUTH, quoted)], [_splice(quoted.split("\n"), target)])
+
+    def test_a_moved_line_that_holds_a_string_still_goes_back_without_its_copy(self):
+        before = "def f(a):\n    log('one')\n    log('two, the longer')\n    return a\n"
+        after = "def f(a):\n    log('two, the longer')\n    log('one')\n    return a\n"
+        self.assertEqual([m for m, _ in _removal_sites(before, after)],
+                         [_splice(after.split("\n"), before.split("\n"))])
+
+    def test_a_text_that_stayed_a_text_removes_nothing(self):
+        before = 'QUERY = """\nselect a\nfrom b\n"""\n\n\ndef f():\n    return QUERY\n'
+        self.assertEqual(_labels(before, before.replace("def f", "def g")), [])
+        self.assertEqual(_labels(before, "X = 1\n" + before), [])
 
     def test_a_comment_added_beside_the_guard_removes_nothing(self):
         for after in (AUTH.replace(GUARD, "    # only an admin\n" + GUARD), AUTH + "\n\n# end\n",
