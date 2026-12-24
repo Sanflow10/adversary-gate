@@ -228,7 +228,7 @@ class TestABlockStaysABlock(unittest.TestCase):
         bad = NEW + "\n\ndef test_bad():\n    assert price(1) == 2\n"
         code, payload = _gate({"config.json": CONFIG},
                               {"config.json": CONFIG.replace('  "rounding": 2,\n', ""), "tests/test_new.py": bad},
-                              claims=("tests/test_new.py::test_bulk", "tests/test_new.py::test_bad"))
+                              "--claim", "tests/test_new.py::test_bad")
         self.assertEqual(code, EXIT_BLOCK, payload["reason"])
 
 
