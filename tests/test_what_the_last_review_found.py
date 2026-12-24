@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -13,8 +14,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from adversary_gate.cli import EXIT_INCONCLUSIVE  # noqa: E402
-from test_unmeasured_config_goes_to_a_person import CONFIG, _gate  # noqa: E402
+from adversary_gate.cli import EXIT_BLOCK, EXIT_INCONCLUSIVE, _emptied  # noqa: E402
+from test_unmeasured_config_goes_to_a_person import CONFIG, NEW, _gate  # noqa: E402
 from adversary_gate.verifiers.testpaths import production_imported_tests  # noqa: E402
 from adversary_gate.verifiers.coverage import emptied_files, uncovered_lines  # noqa: E402
 from adversary_gate.verifiers.strength import (  # noqa: E402
@@ -61,6 +62,17 @@ class TestARemovalThatDoesNotLookLikeOne(unittest.TestCase):
         self.assertEqual(_labels(whole, "x = 1\n"), [])
 
 
+class TestWhichRemovalsArePutBack(unittest.TestCase):
+    def test_a_name_with_underscores_on_one_side_is_cleanup(self):
+        for name in ("__helper", "done__"):
+            with self.subTest(name=name):
+                before = f"class C:\n    x = 1\n\n    def {name}(self):\n        return 1\n"
+                self.assertEqual(_labels(before, "class C:\n    x = 1\n"), [])
+
+    def test_a_patch_that_does_not_parse_still_answers(self):
+        self.assertIsInstance(_labels("a = 1\nb = 2\n", "a = (\n"), list)
+
+
 class TestAProbeOnTheLineOfAnElse(unittest.TestCase):
     def _ran(self, source: str, row: int, call: str, patched=None) -> set:
         with tempfile.TemporaryDirectory() as directory:
@@ -88,6 +100,10 @@ class TestAProbeOnTheLineOfAnElse(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertNotIn(row, self._ran(source, row, other))
                 self.assertIn(row, self._ran(source, row, this))
+
+    def test_a_condition_that_was_false_still_ran(self):
+        # The head of an ``if`` is not a branch: the probe stays in front of it.
+        self.assertIn(2, self._ran("def f(x):\n    if x: y = 2\n    return x\n", 2, "f(0)"))
 
     def test_a_test_that_patches_os_does_not_break_the_probe(self):
         seen = self._ran("def f():\n    return 1\n", 2, "f()", mock.patch.object(os, "open", None))
@@ -179,6 +195,41 @@ class TestWhichNamesAreOfTests(unittest.TestCase):
                 (root / rel).parent.mkdir(parents=True, exist_ok=True)
                 (root / rel).write_text(text)
             self.assertIn("lib/testing/test_rates.py", production_imported_tests(root))
+
+
+class TestAnEmptiedFileThatCannotBeRead(unittest.TestCase):
+    def test_with_something_missing_nothing_is_named(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "cov.json").write_text('{"files": {}}')
+            # The diff can be read: what is missing is the coverage report.
+            (root / "change.diff").write_text("")
+            diff = str(root / "change.diff")
+            for diff_arg, cov in ((None, None), (diff, None), (None, str(root / "cov.json")),
+                                  (str(root / "no-such.diff"), str(root / "cov.json"))):
+                with self.subTest(diff=diff_arg, coverage=cov):
+                    args = types.SimpleNamespace(diff=diff_arg, coverage_json=cov,
+                                                 baseline=str(root), patch=str(root))
+                    self.assertEqual(_emptied(args), [])
+
+    def test_a_file_the_patch_deleted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "base" / "conf").mkdir(parents=True)
+            (root / "patch").mkdir()
+            (root / "base" / "conf" / "block.yaml").write_text("- a\n")
+            text = "--- a/conf/block.yaml\n+++ /dev/null\n@@ -1 +0,0 @@\n-- a\n"
+            self.assertIsInstance(emptied_files(text, {"files": {}}, baseline_root=root / "base",
+                                                source_root=root / "patch"), list)
+
+
+class TestABlockStaysABlock(unittest.TestCase):
+    def test_an_emptied_file_does_not_soften_it(self):
+        bad = NEW + "\n\ndef test_bad():\n    assert price(1) == 2\n"
+        code, payload = _gate({"config.json": CONFIG},
+                              {"config.json": CONFIG.replace('  "rounding": 2,\n', ""), "tests/test_new.py": bad},
+                              claims=("tests/test_new.py::test_bulk", "tests/test_new.py::test_bad"))
+        self.assertEqual(code, EXIT_BLOCK, payload["reason"])
 
 
 class TestATestPackageImportedByName(unittest.TestCase):
