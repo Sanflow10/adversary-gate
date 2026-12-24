@@ -1613,6 +1613,13 @@ def _parses(lines: List[str]) -> bool:
     return True
 
 
+def _inside_text(tree: Optional[ast.AST]) -> set:
+    """The 0-based rows that begin inside a string: text, however much it reads like code."""
+    return {row for node in (ast.walk(tree) if tree else ())
+            if isinstance(node, ast.Constant)  # only a string or bytes spans rows
+            for row in range(node.lineno, node.end_lineno)}
+
+
 def _code_rows(lines: List[str], tree: Optional[ast.AST]) -> List[int]:
     """The 0-based rows that hold code: not blank, a comment or a string left on its own."""
     text = {row for node in (ast.walk(tree) if tree else ())
@@ -1644,7 +1651,9 @@ def _removal_sites(before: str, source: str) -> List[Tuple[Mutation, str]]:
     # Compared as code alone: a guard turned into comments, or closed inside a
     # string, is gone, however alike or unchanged its text reads.
     old_rows, new_rows = _code_rows(old, old_tree), _code_rows(new, new_tree)
-    a, b = [old[row] for row in old_rows], [new[row] for row in new_rows]
+    # A line of code never stands for the same line written inside a string.
+    old_text, new_text = _inside_text(old_tree), _inside_text(new_tree)
+    a, b = [(row in old_text, old[row]) for row in old_rows], [(row in new_text, new[row]) for row in new_rows]
 
     def real(at: int) -> int:  # where in ``new`` the ``at``-th code line is
         return new_rows[at] if at < len(new_rows) else (new_rows[-1] + 1 if new_rows else 0)
@@ -1669,7 +1678,8 @@ def _removal_sites(before: str, source: str) -> List[Tuple[Mutation, str]]:
         j = j1
         for i in range(i1, i2):
             for k in range(j, j2):
-                if difflib.SequenceMatcher(None, a[i].strip(), b[k].strip()).ratio() >= _SAME_LINE:
+                if a[i][0] == b[k][0] and difflib.SequenceMatcher(
+                        None, a[i][1].strip(), b[k][1].strip()).ratio() >= _SAME_LINE:
                     paired[i], j = k, k + 1
                     break
         unpaired_new = [k for k in range(j1, j2) if k not in paired.values()]
@@ -1692,7 +1702,8 @@ def _removal_sites(before: str, source: str) -> List[Tuple[Mutation, str]]:
         target = new[:at] + block + new[at:]
         shape = [line.strip() for line in block]
         copies = [first for begin, stop in written for first in range(begin, stop - len(shape) + 1)
-                  if [line.strip() for line in new[first:first + len(shape)]] == shape]
+                  if [line.strip() for line in new[first:first + len(shape)]] == shape
+                  and first not in new_text]  # a text that quotes the block is no copy of it
         if copies:
             # Moved: the copy it wrote goes, the block goes back.
             first = copies[0]
