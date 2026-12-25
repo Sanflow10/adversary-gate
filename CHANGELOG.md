@@ -54,6 +54,10 @@ for `@v3`.
 - **Code taken out into a function is asked about through the call.** When the
   function it left now calls the one that holds it, the mutant takes the call
   out (`<without>` in the reason), and a claim has to notice.
+- **A suite that cannot run says why.** Exit 2, 3 or 4 on both sides was always
+  blamed on memory. The reason and `execution.full_suite_error` now quote what
+  the test runner said on the baseline, such as `unrecognized arguments:
+  --cov`, and name memory only when the output does. The decision is the same.
 
 > **Before upgrading.** A patch that removes a function and the call to it
 > gets `INCONCLUSIVE` where 4.1.0 could answer `MERGE`, and so does one that

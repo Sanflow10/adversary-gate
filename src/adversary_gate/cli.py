@@ -47,7 +47,10 @@ from adversary_gate.core.types import (
     GateVerdict,
     Outcome,
 )
-from adversary_gate.sandbox.runner import (SandboxResult, build_target, resolve_sandbox, run_test, summary_lines)
+from adversary_gate.sandbox.runner import (
+    RESOURCE_DEATH_MARKERS, SandboxResult, _what_was_reported, build_target, resolve_sandbox, run_test,
+    summary_lines, without_colour,
+)
 from adversary_gate.verifiers.coverage import (
     UnparseableDiff,
     covered_diff_ratio,
@@ -400,9 +403,27 @@ def _small_change_review(decision, verdicts, full_codes, args, *, coverage_ratio
     }
 
 
+_OUT_OF_MEMORY = "out of memory"
+#: How pytest names what stopped it: a wrong option, what an import raised, the rest.
+_RUNNER_ERRORS = (re.compile(r"^.{0,80}?: error: (.+)"), re.compile(r"^E +(\S.*)"),
+                  re.compile(r"^(?:INTERNALERROR> )?([\w.]*(?:Error|Exception|ERROR)\b.*)"))
+
+
+def _suite_error(run: SandboxResult) -> str:
+    """What stopped a suite that could not run, in the test runner's own words, or ``""``."""
+    # Called with the baseline's run only: an agent reads the reason, and the
+    # patch's output is the patch's to write. Every such suite was said to be
+    # out of memory, with pytest naming a missing plugin (4.1.1).
+    lines = without_colour(_what_was_reported(run.stdout, run.stderr)).splitlines()
+    if any(marker in line for line in lines for marker in RESOURCE_DEATH_MARKERS):
+        return _OUT_OF_MEMORY
+    named = (found[1] for pattern in _RUNNER_ERRORS for found in map(pattern.match, lines) if found)
+    return "".join(c for c in next(named, "") if c.isprintable())[:200]
+
+
 def _reason(decision, verdicts, decisive, full_codes, args, *, coverage_ratio=None,
             strength_judged=None, strength_unverified=False, mutation=None,
-            suite_compared=None, not_compared=None) -> str:
+            suite_compared=None, not_compared=None, suite_error="") -> str:
     """One sentence that agrees with the decision (AG-034).
 
     The claim-level reason explains a decision only when a claim made it. A
@@ -451,12 +472,15 @@ def _reason(decision, verdicts, decisive, full_codes, args, *, coverage_ratio=No
             # Not the exception's name: it is a mark of a run the memory limit
             # killed, and a test that failed quoting this reason read as one --
             # in the gate's own mutation run, a killed mutant as stillborn.
-            return (
-                f"the full suite could not run on either side (exit {base_code}: "
-                "the test runner itself failed -- running out of memory under "
-                f"--full-suite-memory ({args.full_suite_memory} bytes) is the "
-                "measured cause on large suites); the collateral check did not run"
-            )
+            limit = f"--full-suite-memory ({args.full_suite_memory} bytes)"
+            if suite_error == _OUT_OF_MEMORY:
+                cause = f"the test runner ran out of memory under {limit}"
+            elif suite_error:
+                cause = f"on the baseline the test runner stopped with: {suite_error}"
+            else:
+                cause = f"the test runner itself failed and named no error; {limit} is one limit that can stop it"
+            return (f"the full suite could not run on either side (exit {base_code}: {cause}); "
+                    "the collateral check did not run")
         if (decision is Decision.INCONCLUSIVE and base_code != 0 and patch_code != 0
                 and suite_compared is None
                 and all(v.outcome is Outcome.VERIFIED for v in verdicts)):
@@ -568,7 +592,7 @@ def _uncovered(args) -> Dict[str, List[int]]:
 
 
 def _next_steps(decision, verdicts, full_codes, args, *, coverage_ratio, mutation,
-                suite_compared=None) -> List[Dict[str, Any]]:
+                suite_compared=None, suite_error="") -> List[Dict[str, Any]]:
     """What would turn this answer into a MERGE, in a form a coding agent can act on.
 
     Empty on MERGE. Built only from :data:`NEXT_STEP_ACTIONS`: fix the code,
@@ -633,6 +657,10 @@ def _next_steps(decision, verdicts, full_codes, args, *, coverage_ratio, mutatio
                                  "or --serial-sides"})
         elif base_code == 0 and patch_code != 0:
             steps.append({"action": "fix_code", "why": "the full suite passes on the baseline and fails on the patch"})
+        elif suite_error not in ("", _OUT_OF_MEMORY):
+            steps.append({"action": "see_reason",
+                          "why": "the collateral full suite could not run on the baseline either: "
+                                 f"{suite_error}; no limit fixes that"})
         elif (base_code < 0 and patch_code < 0) or (base_code == patch_code and base_code in (2, 3, 4)):
             steps.append({"action": "raise_limit",
                           "flags": ["--full-suite-timeout", "--full-suite-memory"],
@@ -2076,6 +2104,8 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                         )
                     else:
                         full_codes = (base_full.exit_code, again.exit_code)
+                if full_codes in ((2, 2), (3, 3), (4, 4)):
+                    execution["full_suite_error"] = _suite_error(base_full)
                 # Red on both sides (4.1.0): which tests, not only the exit
                 # codes. It was INCONCLUSIVE whatever the patch did, and a
                 # project whose suite always has a failing test never got an
@@ -2426,10 +2456,12 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
             coverage_ratio=coverage_ratio, strength_judged=strength_judged,
             strength_unverified=strength_unverified, mutation=mutation_detail,
             suite_compared=suite_compared, not_compared=execution.get("full_suite_not_compared"),
+            suite_error=execution.get("full_suite_error", ""),
         )
         steps = _next_steps(decision, verdicts, full_codes, args,
                             coverage_ratio=coverage_ratio, mutation=mutation_detail,
-                            suite_compared=suite_compared)
+                            suite_compared=suite_compared,
+                            suite_error=execution.get("full_suite_error", ""))
         if not steps and decision is Decision.INCONCLUSIVE and not unjudged_reason:
             # Nothing else to name: the answer's own reason, said once.
             steps = [{"action": "see_reason", "why": reason}]
