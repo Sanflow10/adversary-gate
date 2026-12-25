@@ -129,7 +129,7 @@ class TestARemovalAClaimDependsOn(unittest.TestCase):
 class TestWhatIsPutBack(unittest.TestCase):
     def _sites(self, before: str, after: str):
         return [("\n".join(strength._apply(after.split("\n"), *site)), label)
-                for site, label in strength._removal_sites(before, after)]
+                for site, label, _ in strength._removal_sites(before, after)]
 
     def test_a_move_goes_back_where_it_was(self):
         self.assertEqual(self._sites(APPLY, MOVED), [(APPLY, "<put back> total = max(total, floor)")])

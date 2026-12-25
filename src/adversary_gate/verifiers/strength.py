@@ -50,6 +50,7 @@ which :mod:`cli` measures separately.
 from __future__ import annotations
 
 import ast
+import builtins
 import difflib
 import io
 import keyword
@@ -862,7 +863,7 @@ _WITNESS = f".adversary-witness-{secrets.token_hex(8)}"
 _WITNESS_SEEN = f"__w{secrets.token_hex(8)}__"
 
 
-def _witness_value(rel: str, index: int) -> str:
+def _witness_value(rel: str, index: object) -> str:
     """The value a probe assigns: a line in the tree's witness file, once per process (4.1.0)."""
     # The file is found from the module's own ``__file__``, so a run in any
     # tree -- the patch's copy, the oracle's twin, inside bubblewrap where only
@@ -1629,8 +1630,164 @@ def _code_rows(lines: List[str], tree: Optional[ast.AST]) -> List[int]:
             if row not in text and line.strip() and not line.strip().startswith("#")]
 
 
-def _removal_sites(before: str, source: str) -> List[Tuple[Mutation, str]]:
-    # ``(mutation, label)`` putting back each block of code the patch removed.
+def _one_per_line(source: str) -> str:
+    """``source`` with each statement on a line of its own; unchanged when that is not the same code."""
+    # ``check(user); return x`` cut down to ``return x`` read as one line
+    # changed, and nothing asked about the check (4.1.1).
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return source
+    lines = source.split("\n")
+    cuts: Dict[Tuple[int, int], str] = {}
+
+    def walk(node: ast.AST, indent: str) -> None:
+        for _, value in ast.iter_fields(node):
+            before = None
+            for child in value if isinstance(value, list) else [value]:
+                if not isinstance(child, ast.AST):
+                    continue
+                own = indent
+                if isinstance(child, ast.stmt):
+                    col = _char_col(lines, child.lineno, child.col_offset)
+                    lead = lines[child.lineno - 1][:col]
+                    if not lead.strip():
+                        own = lead
+                    else:
+                        own = before if before is not None else indent + "    "
+                        cuts[(child.lineno, col)] = own
+                    before = own
+                walk(child, own)
+
+    walk(tree, "")
+    if not cuts:
+        return source
+    for (row, col), indent in sorted(cuts.items(), reverse=True):
+        line = lines[row - 1]
+        lines[row - 1:row] = [line[:col].rstrip().rstrip(";").rstrip(), indent + line[col:]]
+    result = "\n".join(lines)
+    try:
+        return result if ast.dump(ast.parse(result)) == ast.dump(tree) else source
+    except (SyntaxError, ValueError):
+        return source
+
+
+def _functions(tree: Optional[ast.AST]) -> Dict[Tuple[str, int], ast.AST]:
+    """Each function at module or class level, by dotted name and how many had it before."""
+    found: Dict[Tuple[str, int], ast.AST] = {}
+    queue = [("", node) for node in getattr(tree, "body", ())]
+    for prefix, node in queue:  # grows while it is read
+        if isinstance(node, ast.ClassDef):
+            queue.extend((f"{prefix}{node.name}.", child) for child in node.body)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            count = sum(1 for name, _ in found if name == prefix + node.name)
+            found[(prefix + node.name, count)] = node
+    return found
+
+
+def _rows_of(node: ast.AST) -> set:
+    """The 0-based rows of a function, its decorators included."""
+    first = min([node.lineno, *(d.lineno for d in node.decorator_list)])
+    return set(range(first - 1, node.end_lineno))
+
+
+def _definitions(source: str) -> Dict[str, set]:
+    """What each name or attribute the module defines takes: its parameters, or ``""``."""
+    found: Dict[str, set] = {}
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return found
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            found.setdefault(node.name, set()).add(ast.dump(node.args))
+        elif isinstance(node, ast.ClassDef):
+            found.setdefault(node.name, set()).add("")
+        elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store):
+            found.setdefault(node.attr, set()).add("")
+    for body in [tree.body, *(n.body for n in ast.walk(tree) if isinstance(n, ast.ClassDef))]:
+        for node in body:
+            for target in ast.walk(node) if isinstance(node, (ast.Assign, ast.AnnAssign)) else ():
+                if isinstance(target, ast.Name) and isinstance(target.ctx, ast.Store):
+                    found.setdefault(target.id, set()).add("")
+    return found
+
+
+def _gone(befores: Iterable[str], afters: Iterable[str]) -> set:
+    """Names the changed files defined and no longer do, or define with other parameters."""
+    old: Dict[str, set] = {}
+    new: Dict[str, set] = {}
+    for sources, into in ((befores, old), (afters, new)):
+        for source in sources:
+            for name, takes in _definitions(source).items():
+                into.setdefault(name, set()).update(takes)
+    return {name for name, takes in old.items() if not takes <= new.get(name, set())}
+
+
+def _imports_back(names: set, old_tree: ast.AST, new_tree: Optional[ast.AST]) -> List[str]:
+    """The import statements the patch took out that ``names`` need."""
+    kept = {alias.asname or alias.name.split(".")[0] for node in (ast.walk(new_tree) if new_tree else ())
+            if isinstance(node, (ast.Import, ast.ImportFrom)) for alias in node.names}
+    back = []
+    for node in ast.walk(old_tree):
+        if not isinstance(node, (ast.Import, ast.ImportFrom)) or getattr(node, "module", "") == "__future__":
+            continue
+        wanted = [alias for alias in node.names
+                  if (alias.asname or alias.name.split(".")[0]) in names - kept]
+        if wanted:
+            back.append(ast.unparse(ast.ImportFrom(node.module, wanted, node.level)
+                                    if isinstance(node, ast.ImportFrom) else ast.Import(wanted)))
+    return back
+
+
+def _guarded(payload: List[str], text: set, witness: str, index: int) -> Optional[List[str]]:
+    """``payload`` recording that it ran and whether a name it reads was not there; ``None`` if it cannot."""
+    # The failure of a claim says the removal mattered only when the code put
+    # back ran as it did before. Put back without the import or the variable the
+    # patch took out with it, it stops on its first line, and every claim that
+    # reaches it fails (4.1.1).
+    indent = payload[0][:len(payload[0]) - len(payload[0].lstrip())]
+    inner = [line if row in text else "    " + line for row, line in enumerate(payload)]
+    missing = '(__import__("builtins").NameError, __import__("builtins").ImportError)'
+    lines = [f"{indent}try:",
+             f"{indent}    {_probe_line(_witness_value(witness, f'back{index}'))}",
+             *inner,
+             f"{indent}except {missing}:",
+             f"{indent}    {_probe_line(_witness_value(witness, f'broke{index}'))}",
+             f"{indent}    raise"]
+    return lines
+
+
+def _compiles(lines: List[str]) -> bool:
+    try:
+        compile("\n".join(lines), "<put back>", "exec", dont_inherit=True)
+    except (SyntaxError, ValueError):
+        return False
+    return True
+
+
+def _called_instead(removed: List[str], function: ast.AST, was: ast.AST, new: List[str],
+                    functions: Iterable[ast.AST]) -> Optional[ast.Expr]:
+    """The call ``function`` now makes, on a line of its own, to the function that holds ``removed``."""
+    # Code taken out into a function of its own is still run through the call,
+    # so putting it back beside the call changes nothing. Whether a claim looks
+    # at it is asked by taking the call out.
+    def calls(node: ast.AST) -> List[Tuple[str, ast.Expr]]:
+        return [(getattr(e.value.func, "id", getattr(e.value.func, "attr", "")), e) for e in ast.walk(node)
+                if isinstance(e, ast.Expr) and isinstance(e.value, ast.Call)]
+
+    before = {name for name, _ in calls(was)}
+    holds = set()
+    for other in functions:
+        rows = [new[row].strip() for row in sorted(_rows_of(other))]
+        if other is not function and any(rows[i:i + len(removed)] == removed for i in range(len(rows))):
+            holds.add(other.name)
+    return next((e for name, e in calls(function) if name in holds - before), None)
+
+
+def _removal_sites(before: str, source: str, witness: Optional[str] = None,
+                   gone: Iterable[str] = ()) -> List[Tuple[Mutation, str, Optional[str]]]:
+    # ``(mutation, label, check)`` putting back each block of code the patch removed.
     #
     # A line the patch wrote gets a mutant; a line it removed got nothing, so a
     # patch that removed a check beside a well-tested addition merged while no
@@ -1639,24 +1796,25 @@ def _removal_sites(before: str, source: str) -> List[Tuple[Mutation, str]]:
     # the patch moved goes back to where it was, the copy it wrote taken out. A
     # line changed in place -- alike enough to the one it replaced -- is one the
     # patch wrote, and its own mutants judge it.
-    old, new = before.split("\n"), source.split("\n")
+    #
+    # ``check`` says when a claim's failure counts (4.1.1): an index, when the
+    # witness must have seen the block run; ``"never"``, when the block reads a
+    # name the patch took away; ``None``, when any failure does.
+    old_text_lines, written_source = _one_per_line(before), _one_per_line(source)
+    old, new = old_text_lines.split("\n"), written_source.split("\n")
     try:
-        old_tree = ast.parse(before)
+        old_tree = ast.parse(old_text_lines)
     except (SyntaxError, ValueError):
         return []
     try:
-        new_tree = ast.parse(source)
+        new_tree = ast.parse(written_source)
     except (SyntaxError, ValueError):
         new_tree = None
     # Compared as code alone: a guard turned into comments, or closed inside a
     # string, is gone, however alike or unchanged its text reads.
-    old_rows, new_rows = _code_rows(old, old_tree), _code_rows(new, new_tree)
+    old_code, new_code = _code_rows(old, old_tree), _code_rows(new, new_tree)
     # A line of code never stands for the same line written inside a string.
     old_text, new_text = _inside_text(old_tree), _inside_text(new_tree)
-    a, b = [(row in old_text, old[row]) for row in old_rows], [(row in new_text, new[row]) for row in new_rows]
-
-    def real(at: int) -> int:  # where in ``new`` the ``at``-th code line is
-        return new_rows[at] if at < len(new_rows) else (new_rows[-1] + 1 if new_rows else 0)
 
     inert = [set(range(node.lineno, node.end_lineno + 1)) for node in ast.walk(old_tree)
              if isinstance(node, _REMOVAL_INERT) and not _is_dunder(node)
@@ -1664,57 +1822,139 @@ def _removal_sites(before: str, source: str) -> List[Tuple[Mutation, str]]:
 
     def has_code(group: List[int]) -> bool:  # 1-based rows of ``old``
         # A definition counts as inert only when the whole of it went.
-        gone = set(group)
-        skip = set().union(*(span for span in inert if span <= gone))
+        lost = set(group)
+        skip = set().union(*(span for span in inert if span <= lost))
         return any(row not in skip for row in group)
 
-    removed: List[Tuple[List[int], int, int]] = []  # (old rows, where they go back, end of what replaced them)
-    written: List[Tuple[int, int]] = []  # blocks of ``new`` with no line they replaced
-    matcher = difflib.SequenceMatcher(None, a, b, autojunk=False)
-    # An insertion is a hunk with no old line: all of it is written.
-    for _, i1, i2, j1, j2 in matcher.get_opcodes():  # an equal hunk pairs every line
-        # One-to-one, in order: a removed line is one no written line resembles.
-        paired: Dict[int, int] = {}
-        j = j1
-        for i in range(i1, i2):
-            for k in range(j, j2):
-                if a[i][0] == b[k][0] and difflib.SequenceMatcher(
-                        None, a[i][1].strip(), b[k][1].strip()).ratio() >= _SAME_LINE:
-                    paired[i], j = k, k + 1
-                    break
-        unpaired_new = [k for k in range(j1, j2) if k not in paired.values()]
-        if unpaired_new:
-            written.append((new_rows[unpaired_new[0]], new_rows[unpaired_new[-1]] + 1))
-        group: List[int] = []
-        at = j1
-        for i in range(i1, i2 + 1):
-            if i < i2 and i not in paired:
-                group.append(old_rows[i] + 1)
-                continue
-            if has_code(group):
-                removed.append((group, real(at), real(paired[i] if i < i2 else j2)))
-            group = []
-            if i < i2:
-                at = paired[i] + 1
-    sites = []
-    for rows, at, end in removed:
-        block = old[rows[0] - 1:rows[-1]]
-        target = new[:at] + block + new[at:]
+    # Each function is compared with itself, and what is left with what is left:
+    # over the whole file, a check taken out of one function was paired with the
+    # same lines written in another, and nothing was removed (4.1.1).
+    was, now = _functions(old_tree), _functions(new_tree)
+    scopes: List[Tuple[List[int], List[int], Optional[Tuple[str, int]]]] = []
+    rest_old, rest_new = set(old_code), set(new_code)
+    for key in [key for key in was if key in now]:
+        ours, theirs = _rows_of(was[key]), _rows_of(now[key])
+        scopes.append(([r for r in old_code if r in ours], [r for r in new_code if r in theirs], key))
+        rest_old -= ours
+        rest_new -= theirs
+    scopes.append((sorted(rest_old), sorted(rest_new), None))
+
+    # (old rows, where they go back, end of what replaced them, blocks of
+    # ``new`` with no line they replaced, the function)
+    removed: List[Tuple[List[int], int, int, List[Tuple[int, int]], Optional[Tuple[str, int]]]] = []
+    for old_rows, new_rows, key in scopes:
+        def real(at: int, rows: List[int] = new_rows) -> int:  # where in ``new`` the ``at``-th code line is
+            return rows[at] if at < len(rows) else (rows[-1] + 1 if rows else len(new))
+
+        def place(at: int, row: int) -> Tuple[int, bool]:
+            # Where the block that began at ``row`` of ``old`` goes back, and
+            # whether that is where its own scope says. Between two functions,
+            # the line before it may be the end of one compared by itself.
+            if key is None:
+                above = next((r for r in reversed(old_code) if r < row), None)
+                owner = next((k for k in was if k in now and above in _rows_of(was[k])), None)
+                if owner is not None:
+                    return max(_rows_of(now[owner])) + 1, False
+                if at:
+                    return next((r for r in new_code if r > new_rows[at - 1]), new_rows[at - 1] + 1), True
+            return real(at), True
+
+        a, b = [(row in old_text, old[row]) for row in old_rows], [(row in new_text, new[row]) for row in new_rows]
+        written: List[Tuple[int, int]] = []
+        matcher = difflib.SequenceMatcher(None, a, b, autojunk=False)
+        # An insertion is a hunk with no old line: all of it is written.
+        for _, i1, i2, j1, j2 in matcher.get_opcodes():  # an equal hunk pairs every line
+            # One-to-one, in order: a removed line is one no written line resembles.
+            paired: Dict[int, int] = {}
+            j = j1
+            for i in range(i1, i2):
+                for k in range(j, j2):
+                    if a[i][0] == b[k][0] and difflib.SequenceMatcher(
+                            None, a[i][1].strip(), b[k][1].strip()).ratio() >= _SAME_LINE:
+                        paired[i], j = k, k + 1
+                        break
+            unpaired_new = [k for k in range(j1, j2) if k not in paired.values()]
+            if unpaired_new:
+                written.append((new_rows[unpaired_new[0]], new_rows[unpaired_new[-1]] + 1))
+            group: List[int] = []
+            at = j1
+            for i in range(i1, i2 + 1):
+                if i < i2 and i not in paired:
+                    # Lines with another function between them are two blocks.
+                    if group and any(group[-1] - 1 < row < old_rows[i] for row in old_code):
+                        if has_code(group):
+                            start, _ = place(at, group[0] - 1)
+                            removed.append((group, start, start, written, key))
+                        group = []
+                    group.append(old_rows[i] + 1)
+                    continue
+                if has_code(group):
+                    start, here = place(at, group[0] - 1)
+                    stop = real(paired[i] if i < i2 else j2)
+                    removed.append((group, start, max(start, stop) if here else start, written, key))
+                group = []
+                if i < i2:
+                    at = paired[i] + 1
+    lost_names = set(gone)
+    bound = {getattr(node, "id", getattr(node, "arg", getattr(node, "name", None)))
+             for node in (ast.walk(new_tree) if new_tree else ())
+             if not (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load))}
+    sites: List[Tuple[Mutation, str, Optional[str]]] = []
+    lines = source.split("\n")
+    for number, (rows, at, end, written, key) in enumerate(removed):
+        block = [old[row] for row in range(rows[0] - 1, rows[-1])]
+        text = {row - (rows[0] - 1) for row in old_text}
         shape = [line.strip() for line in block]
+        label = next(line.strip() for line in block if line.strip())
+        call = key and _called_instead([x for x in shape if x], now[key], was[key], new, now.values())
+        if call:
+            indent = new[call.lineno - 1][:call.col_offset]
+            target = new[:call.lineno - 1] + [indent + "pass"] + new[call.end_lineno:]
+            sites.append((_splice(lines, target), f"<without> {ast.unparse(call)}", None))
+            continue
+        span = set(range(rows[0], rows[-1] + 1))
+        read = [node for node in ast.walk(old_tree) if getattr(node, "lineno", 0) in span]
+        names = {node.id for node in read if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)}
+        own = {node.id for node in read if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load)}
+        own |= {alias.asname or alias.name.split(".")[0] for node in read
+                if isinstance(node, (ast.Import, ast.ImportFrom)) for alias in node.names}
+        imports = _imports_back(names - own, old_tree, new_tree)
+        given = {alias.asname or alias.name.split(".")[0] for line in imports
+                 for node in ast.parse(line).body for alias in node.names}
+        first_line = block[0]
+        indent = first_line[:len(first_line) - len(first_line.lstrip())]
         copies = [first for begin, stop in written for first in range(begin, stop - len(shape) + 1)
                   if [line.strip() for line in new[first:first + len(shape)]] == shape
                   and first not in new_text]  # a text that quotes the block is no copy of it
-        if copies:
-            # Moved: the copy it wrote goes, the block goes back.
-            first = copies[0]
-            shift = len(block) if first >= at else 0
-            del target[first + shift:first + shift + len(shape)]
-        elif not _parses(target):
-            # A condition traded for another, put back beside it, is two headers
-            # in a row and no test runs: it goes back in place of what replaced it.
-            target = new[:at] + block + new[end:]
-        label = "<put back> " + next(line.strip() for line in block if line.strip())
-        sites.append((_splice(new, target), label))
+
+        def placed(payload: List[str], instead: bool) -> List[str]:
+            if copies:
+                # Moved: the copy it wrote goes, the block goes back.
+                target = new[:at] + payload + new[at:]
+                first = copies[0] + (len(payload) if copies[0] >= at else 0)
+                del target[first:first + len(shape)]
+                return target
+            return new[:at] + payload + new[end if instead else at:]
+
+        full = [indent + line for line in imports] + block
+        text = {row + len(imports) for row in text}
+        # A condition traded for another, put back beside it, is two headers
+        # in a row and no test runs: it goes back in place of what replaced it.
+        instead = not copies and not _parses(placed(block, False))
+        guarded = placed(_guarded(full, text, witness, number), instead) if witness is not None else []
+        reads = names | {node.attr for node in read if isinstance(node, ast.Attribute)}
+        if guarded and _compiles(guarded):
+            target, check = guarded, str(number)
+        else:
+            target = placed(full, instead)
+            if not _parses(target):
+                target = placed(block, instead)
+            check = None
+            if names - own - given - bound - set(dir(builtins)):
+                check = "never"
+        if reads & lost_names:
+            check = "never"
+        sites.append((_splice(lines, target), f"<put back> {label}", check))
     return sites
 
 
@@ -2042,6 +2282,8 @@ def measure_mutation_score(
     #: Removals put back (:func:`_removal_sites`), with what each puts back.
     #: They run as branch sites do, all of them, and count as statements do.
     removals: Dict[Tuple[str, Mutation], str] = {}
+    #: When a failing claim counts for each of them (4.1.1).
+    checks: Dict[Tuple[str, Mutation], Optional[str]] = {}
     #: Changed files that are not UTF-8 on either side. They were skipped in
     #: silence, so their change was never mutated and the score of the other
     #: files stood for the whole patch: a ``# -*- coding: latin-1 -*-`` module
@@ -2050,6 +2292,11 @@ def measure_mutation_score(
     removal_only: List[str] = []
     #: Sites on changed lines whose only mutant was the baseline again.
     rebuilt: List[str] = []
+    #: What a line put back may read that the patch took away, in any file (4.1.1).
+    gone = _gone(*[[(Path(side) / rel).read_text(encoding="utf-8", errors="replace")
+                    for rel in names if (Path(side) / rel).is_file()]
+                   for side, names in ((baseline_dir, [*changed, *deleted_source_files(baseline_dir, patch_dir)]),
+                                       (patch_dir, changed))])
     for rel in changed:
         try:
             source = (patch_dir / rel).read_text(encoding="utf-8")
@@ -2078,10 +2325,11 @@ def measure_mutation_score(
         befores[rel] = before
         # A file copied from one the patch kept removed nothing from the code.
         copied = rel in pairing and (patch_dir / str(pairing[rel]["paired_with"])).exists()
-        for site, label in ([] if copied else _removal_sites(before, source)):
+        for site, label, check in ([] if copied else _removal_sites(before, source, rel, gone)):
             by_line.setdefault((rel, site[0][0]), []).append(site)
             branchy.add((rel, site))
             removals[(rel, site)] = label
+            checks[(rel, site)] = check
         edited = changed_lines(before, source)
         if not edited:
             # Only lines removed: nothing the patch wrote is left to break. Said
@@ -2385,6 +2633,8 @@ def measure_mutation_score(
                 "kind": ("removal" if key in removals else "statement" if key in coarse
                          else "branch" if key in branchy else "operator"),
             }
+            if checks.get(key) is not None:
+                entry["check"] = checks[key]
             detail["mutants"].append(entry)  # type: ignore[union-attr]
             if mutant_source == original:
                 entry["result"] = "no-op"
@@ -2406,7 +2656,15 @@ def measure_mutation_score(
                     grown.get(rel.as_posix(), 0) + secrets.randbelow(64))
                 for target in targets_:
                     _write_like(target, padded, pristine / rel)
-                return _run(directory)
+                outcome = _run(directory)
+                number = _entry.get("check")
+                if number is not None:
+                    name = rel.as_posix()
+                    marks = {(name, f"back{number}"): {"ran"}, (name, f"broke{number}"): {"broke"}}
+                    seen = set().union(*(read_witness(tree, marks).get(name, set())
+                                         for tree in [directory] + ([twin] if twin is not None else [])))
+                    _entry["put_back"] = "broke" if "broke" in seen else "ran" if seen else "not seen"
+                return outcome
             except Exception as exc:  # noqa: BLE001 - a broken harness is not suite evidence
                 return exc
             finally:
@@ -2481,7 +2739,12 @@ def measure_mutation_score(
                 continue
             code = outcome.exit_code
             where = f"{entry['file']}:{entry['line']}"
-            if code == PYTEST_OK:
+            if code != PYTEST_OK and entry.get("put_back", "ran") != "ran":
+                # The claims failed, and not because of what the code put back
+                # does: it stopped on a name the patch took away (4.1.1).
+                entry["result"] = "unjudged"
+                entry["exit_code"] = code
+            elif code == PYTEST_OK:
                 counted += 1
                 entry["result"] = "survived"
                 survivors.append(where)
@@ -2551,6 +2814,8 @@ def measure_mutation_score(
     # with ``value(0)`` changed; ``return a`` -> ``return b`` merged beside a
     # tested line). The ratio stays what the operator mutants measured -- these
     # never enter it, so they cannot pad it -- and it is not strong.
+    unjudged = [m for m in entries if m.get("kind") == "removal"  # type: ignore[union-attr]
+                and m.get("result") not in ("killed", "survived", "no-op")]
     hidden = [m for m in entries if m.get("kind") in ("branch", "statement", "removal")  # type: ignore[union-attr]
               and m.get("result") == "survived"]
     if hidden:
@@ -2572,6 +2837,16 @@ def measure_mutation_score(
              "a line the patch wrote is checked by no claim")
             + f": breaking it changed nothing ({shown}{more}). Line coverage counts that "
             "line as run, so no other mutant speaks for it",
+        )
+    if unjudged:
+        detail["blind_spots"] = [f"{m['file']}:{m['line']} -> {m['replaces']} (not judged)" for m in unjudged]
+        shown = ", ".join(detail["blind_spots"][:5])  # type: ignore[index]
+        more = f" (+{len(unjudged) - 5} more)" if len(unjudged) > 5 else ""
+        return finish(
+            replace(result, blind_spots=len(unjudged)),
+            f"code the patch removed was never judged ({shown}{more}): put back, it does not run "
+            "as it did, because the patch also took away or changed something it uses, so a "
+            "claim that fails says nothing about the removal",
         )
     # A line whose every mutant was stillborn was never judged: a mutant that
     # breaks the import (``HOSTS = ["a"] + ["0.0.0.0/0"]``, ``+`` -> ``-``)
