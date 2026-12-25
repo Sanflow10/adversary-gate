@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -38,6 +39,15 @@ class TestWhatIsPutBack(unittest.TestCase):
         after = BARE + "\n\ndef archive(user, item):\n" + GUARD + "    return [item]\n"
         self.assertEqual(_target(AUTH, after), [AUTH + after[len(BARE):]])
 
+    def test_a_check_the_module_ran_written_in_a_function(self):
+        check = "if not ready():\n    raise SystemExit(1)\n"
+        held = "def later():\n" + "".join(f"    {line}\n" for line in check.splitlines())
+        (label, _), = _sites("X = 1\n" + check, "X = 1\n\n\n" + held)
+        self.assertEqual(label, "<put back> if not ready():")
+        renamed = "def f(u):\n    check(u)\n    return 1\n"
+        self.assertEqual(_sites(renamed, renamed.replace("def f", "def g")), [])
+        self.assertEqual(_sites("class C:\n    x = 1\n    def f(self):\n        return 1\n\n\nY = 1\n", "Y = 1\n"), [])
+
     def test_a_statement_that_shared_its_line(self):
         for before, after in (
             ("def f(u):\n    check(u); return load()\n", "def f(u):\n    return load()\n"),
@@ -65,6 +75,54 @@ class TestWhatIsPutBack(unittest.TestCase):
         self.assertEqual([label for label, _ in _sites(before, "def f():\n    return 1\n")],
                          ["<put back> A = 1", "<put back> B = 2"])
 
+    def test_a_plain_import_and_one_under_another_name(self):
+        for line, call in (("import a.b", "a.b.need(u)"), ("import a.b as c", "c.need(u)")):
+            with self.subTest(line=line):
+                after = "def f(u):\n    return 1\n"
+                self.assertEqual(_target(f"{line}\n\n\ndef f(u):\n    {call}\n    return 1\n", after),
+                                 [f"def f(u):\n    {line}\n    {call}\n    return 1\n"])
+
+    def test_an_import_beside_text_that_keeps_its_columns(self):
+        before = 'from m import q\n\n\ndef f(u):\n    q(u, """\na\n  b""")\n    return 1\n'
+        (site, _, check), = strength._removal_sites(before, "def f(u):\n    return 1\n", "m.py")
+        back = "\n".join(strength._apply("def f(u):\n    return 1\n".split("\n"), *site))
+        texts = [n.value for n in ast.walk(ast.parse(back)) if isinstance(n, ast.Constant)]
+        self.assertIn("\na\n  b", texts)
+        self.assertEqual(check, "0")
+
+    def test_the_last_line_of_a_function_goes_back_inside_it(self):
+        before = "def f(u):\n    go(u)\n    check(u)\n\n\ndef g():\n    return 1\n"
+        self.assertEqual(_target(before, before.replace("    check(u)\n", "")), [before])
+
+    def test_a_line_repeated_many_times_still_pairs(self):
+        def body(*lines):
+            return "def f(u):\n" + "".join(f"    {line}\n" for line in lines)
+
+        steps = ["step(u)"] * 210
+        before = body(*steps[:18], "check(u)", *steps[18:], "return 1")
+        (site, label, _), = strength._removal_sites(before, body("log(u)", *steps, "return u"))
+        self.assertEqual((label, site[0]), ("<put back> step(u)", (2, 0)))
+
+    def test_code_after_each_function_goes_back_after_that_one(self):
+        before = "def a():\n    return 1\n\n\nX = a()\n\n\ndef b():\n    return 2\n\n\nY = b()\n"
+        after = "def a():\n    return 1\n\n\ndef b():\n    return 2\n"
+        self.assertEqual(_target(before, after),
+                         [after.replace("1\n", "1\nX = a()\n"), after + "Y = b()\n"])
+
+    def test_a_header_replaced_goes_back_in_its_place_and_over_no_function(self):
+        before, after = "Y = 0\nif on(Y):\n    X = 1\n", "Y = 0\n{}for q in range(9):\n    X = 1\n"
+        self.assertEqual(_target(before, after.format("")), [before])
+        between = after.format("\n\ndef g():\n    return 1\n\n\n")
+        self.assertIn("def g():\n    return 1\n", _target(before, between)[0])
+        led = "def g():\n    return 1\n\n\n"
+        self.assertEqual(ast.dump(ast.parse(_target(led + before[6:], led + after.format("")[6:])[0])),
+                         ast.dump(ast.parse(led + before[6:])))
+
+    def test_a_function_that_now_calls_itself_holds_no_other_copy(self):
+        before = "def walk(n):\n    check(n)\n    go(n)\n    return 1\n"
+        after = "def walk(n):\n    go(n)\n    check(n)\n    walk(n.next)\n    return 1\n"
+        self.assertEqual([label.split()[0] for label, _ in _sites(before, after)], ["<put"])
+
     def test_a_check_moved_into_a_function_it_calls_is_asked_through_the_call(self):
         after = "def _check(user):\n" + GUARD + "\n\ndef delete(user, item):\n    _check(user)\n    return item\n"
         self.assertEqual(_sites(AUTH, after), [("<without> _check(user)", None)])
@@ -80,6 +138,54 @@ class TestWhenAFailureCounts(unittest.TestCase):
         after = "def f(u):\n    return 1\n"
         self.assertEqual(_sites(before, after, gone), [("<put back> p.need(u)", "never")])
         self.assertEqual(_sites(before, after), [("<put back> p.need(u)", "0")])
+
+    def test_what_a_file_defines(self):
+        for before, after, gone in (
+            ("class C:\n    pass\n", "", {"C"}),
+            ("def f(p):\n    p.q = 1\n", "def f(p):\n    return p.q\n", {"q"}),
+            ("def f():\n    x = 1\n    return x\n", "def f():\n    return 1\n", set()),
+            ("if a:\n    LIMIT = 1\n", "", {"LIMIT"}),
+            ("X = Y\n", "X = 1\n", set()),
+            ("def (", "", set()),
+        ):
+            with self.subTest(before=before):
+                self.assertEqual(strength._gone([before], [after]), gone)
+
+    def test_an_attribute_the_block_only_sets_need_not_be_there(self):
+        before = "def f(s):\n    s.x = 1\n    return s\n"
+        after = "def f(s):\n    return s\n"
+        self.assertEqual(_sites(before, after, {"x"}), [("<put back> s.x = 1", "0")])
+        read = before.replace("s.x = 1", "need(s.x)")
+        self.assertEqual(_sites(read, after, {"x"}), [("<put back> need(s.x)", "never")])
+
+    def test_an_elif_that_reads_an_import_that_cannot_come_back(self):
+        before = ("from m import need\n\n\ndef f(u):\n    if u:\n        return 1\n"
+                  "    elif need(u):\n        return 2\n    return 3\n")
+        after = "def f(u):\n    if u:\n        return 1\n    return 3\n"
+        self.assertEqual(_sites(before, after), [("<put back> elif need(u):", "never")])
+        self.assertEqual(_sites(before, before.replace("    elif need(u):\n        return 2\n", "")),
+                         [("<put back> elif need(u):", None)])
+
+    def test_reading_a_name_does_not_define_it(self):
+        before = "def f(u):\n    level = u.level\n    if level < 3:\n        raise ValueError\n    return 1\n"
+        after = ("def f(u):\n    rank = u.level\n    if not isinstance(u, object):\n        raise ValueError\n"
+                 "    show = lambda: level\n    return 1\n")
+        self.assertIn(("<put back> if level < 3:", "never"), _sites(before, after))
+
+    def test_what_the_witness_saw(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            trees = [Path(tmp) / "a", Path(tmp) / "b"]
+            for tree in trees:
+                tree.mkdir()
+            for wrote, told in (((), "not seen"), (("back0",), "ran"), (("back0", "broke0"), "broke"),
+                                (("back1",), "not seen")):
+                with self.subTest(wrote=wrote):
+                    (trees[1] / strength._WITNESS).write_text("".join(f"m.py\t{w}\n" for w in wrote))
+                    self.assertEqual(strength._how_it_ran(trees, "m.py", "0"), told)
+
+    def test_the_first_five_are_named(self):
+        self.assertEqual(strength._first_few(list("abcde")), "a, b, c, d, e")
+        self.assertEqual(strength._first_few(list("abcdefg")), "a, b, c, d, e (+2 more)")
 
     def test_a_line_that_cannot_be_watched_and_reads_a_missing_name(self):
         before = "def f(u):\n    return 1\n"
@@ -109,7 +215,10 @@ class TestWhenAFailureCounts(unittest.TestCase):
                 split = strength._one_per_line(source)
                 self.assertNotEqual(split, source)
                 self.assertEqual(ast.dump(ast.parse(split)), ast.dump(ast.parse(source)))
-        self.assertEqual(strength._one_per_line("def (:\n"), "def (:\n")
+        for source in ("def (:\n", "if a: x = 1; \\\n y = 2; z = 3\n",  # read as other code, or none, when split
+                       "if a:\n    if b: x = 1; \\\n    y = 2; z = 3\n"):
+            with self.subTest(source=source):
+                self.assertEqual(strength._one_per_line(source), source)
 
 
 CLAMP = "def bill(items, off):\n    value = sum(items) - off\n    value = max(value, 0)\n    return value\n"
@@ -128,6 +237,7 @@ class TestTheAnswer(unittest.TestCase):
         self.assertEqual(code, EXIT_INCONCLUSIVE, payload["reason"])
         self.assertEqual([result for _, result in _removals(payload)], ["unjudged"])
         self.assertIn("code the patch removed was never judged", payload["reason"])
+        self.assertEqual([m["exit_code"] for m in payload["mutation"]["mutants"] if m["kind"] == "removal"], [1])
 
     def test_a_removal_a_claim_checks_still_merges(self):
         code, payload = self._run(CLAMP, CLAMP.replace("    value = max(value, 0)\n", ""), BELOW)

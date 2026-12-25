@@ -48,7 +48,8 @@ for `@v3`.
   parameters, the removal is `unjudged` and the answer is `INCONCLUSIVE`, with
   the reason. `mutation.mutants` has `put_back` for each.
 - **Each function is compared with itself.** The removed lines were looked for
-  over the whole file, so the same lines elsewhere could stand for them.
+  over the whole file, so the same lines elsewhere could stand for them. Code
+  the module runs is not compared with code inside a function either.
 - **Statements that share a line are compared one by one.**
 - **Code taken out into a function is asked about through the call.** When the
   function it left now calls the one that holds it, the mutant takes the call
