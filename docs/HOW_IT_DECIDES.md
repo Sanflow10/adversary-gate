@@ -19,6 +19,12 @@ A single invariant governs the entire system:
 - **`Decision.BLOCK`**: Triggered if any claim is `REFUTED`, or if the patch fails the full test suite **that the baseline passed** (*collateral regression*). When the patch changed or added test files, the suite that must pass is the baseline's own tests, run on the patch's code without the test files the patch added (3.0.18): one run of the whole suite shares a process, and an added test module can change what the old ones see. `full_suite_oracle` lists both sets of files. Checked **before** the coverage floor: direct evidence of breakage outranks missing evidence.
 - **`Decision.INCONCLUSIVE`**: Triggered on `UNVERIFIED` outcomes, **coverage that was never measured**, a weak test suite (`suite_strength < 0.75`), a strength that could not be measured even though source changed, a full suite that was already red before the patch, or one whose baseline tests skip more on the patch than on the baseline (3.0.18; since 4.0.0 compared place by place, so a skip traded for another counts), or a baseline test that pytest no longer collects on the patch's code (4.0.0: a test defined under a condition the patch changed is neither run nor skipped, and the suite still exits 0). The CLI also answers it for a patch that changes files whose effect no test run shows (4.0.0, listed in `mutation.changed_outside_tests`): `requirements*.txt`, `constraints*.txt`, `Pipfile` and `*.lock`, pre-commit configuration, `CODEOWNERS`, anything under `.github/`, `.vscode/`, `.claude/`, `.cursor/`, `.idea/` or `.devcontainer/`, `.envrc`, `.gitmodules` and `.gitattributes`. A patch that adds a dependency together with the code that uses it is one of these: a person looks at it. The same holds for a claim's run that changed or removed a file of the trees it ran in, a test that ran a changed line cut by `--max-claims` with the full suite off, and a full suite that failed beside the mutants and passed alone. An open circuit breaker leads there too, when the gate is used as a library with one. **Never merges.**
 
+Three more changes go to a person where they used to merge (4.1.0), even in an honest patch:
+
+- **A configuration or data file** changed, and nothing shows a test read it. `execution.unmeasured_changed_files` lists it. Documents (`.md`, `LICENSE`) are not counted.
+- **Code the patch removed**, when putting it back makes no claim fail. The reason names it with `<put back>`. A test that fails with the old code in place answers it; so does removing dead code in a pull request of its own, which a person reviews.
+- **A module added under a test path** that only a name built at run time reaches. `execution.added_tests_only_a_loader_reaches` lists it.
+
 Precedence is `BLOCK` > `INCONCLUSIVE` > `MERGE`, and direct evidence always outranks missing evidence: a patch whose claim could not be executed but whose collateral run broke the suite is `BLOCK`, not a shrug.
 
 **A passing claim says *how* it passed (AG-030).** `VERIFIED` comes with one of three classifications: `fixed` — the test **failed on the baseline and passes on the patch**, the strongest evidence there is that the patch fixes what the test checks (SWE-bench's *FAIL_TO_PASS*); `no_regression` — it passed on both sides, which only says nothing it checks broke; `discarded` — a test the patch added, with no "before". The output carries `claims_fixed` and `fix_proven`, so *"this patch fixes what it says it fixes"* is a field, not an inference — and `MERGE` with `fix_proven: false` is a patch that broke nothing and proved nothing about the bug it was for.
@@ -37,7 +43,7 @@ Coverage is an **evidence** question, not a parameter. There are exactly three w
 
 | `--coverage-source` | Inputs | Meaning |
 |---|---|---|
-| `computed` (via `auto`) | `--diff` + `--coverage-json` | The gate parses the unified diff and the coverage.py JSON report itself, and records the SHA-256 of both. **This is the only measured option.** |
+| `computed` (via `auto`) | `--diff` + `--coverage-json` | The gate parses the unified diff and the coverage.py JSON report itself, and records the SHA-256 of both. **This is the only measured option**, measured from files the gate does not authenticate: they are the operator's (see SECURITY.md). From 4.1.0 a changed line counts as covered only if the report says it ran **and** the gate's probe in the neutral copy saw it run during the claims (`mutation.canary.witnessed`); with no neutral copy run (`--mutation-max 0`) no Python line is covered. |
 | `untrusted` | `--coverage-ratio` | A number the caller asserts. Accepted only when you say so out loud; the artefact marks it `untrusted`. |
 | `none` (via `auto`) | neither | No evidence. `diff_coverage_ratio` is `null` and the floor is not cleared → `INCONCLUSIVE`. |
 
@@ -69,7 +75,18 @@ were simply too few, the `reason` says *"the change is too small to measure at
 this floor"* and gives the count — weak tests look different: a survivor, named
 in `next_steps`. With a changed line that has no mutant
 (`mutation.unmutated_lines`: the `def` line of a new function is one), the
-`reason` gives only the count of killed mutants.
+`reason` gives only the count of killed mutants: a `def` line no mutant broke
+can still swap two parameters or drop a default.
+
+From 4.1.0 `suite_strength_shortfall` says which of the two it is whenever the
+lower bound is under the floor, as data rather than wording: `kind` is
+`survivors` (a claim missed a mutant; `next_steps` names it), `small_sample`
+(everything was measured, every mutant died, and only their number fell short:
+the case `human_review` names) or `unmeasured` (no survivor, but a changed line
+no mutant broke, a blind spot, a stillborn mutant or a file the gate could not
+judge). It carries the mutants counted, killed and survived, the lower bound,
+the floor, the kills the floor takes (for `small_sample`) and the changed lines
+no mutant broke. It routes nothing; only `human_review` does.
 More tests cannot add mutants; only a bigger change can. What remains is the
 operator's choice, never the patch's — which is why `next_steps`, which an
 agent reads, names no flag:

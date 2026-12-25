@@ -298,6 +298,10 @@ class TestRunValidation(unittest.TestCase):
         does not get it finds out *before* anything executes; whether this
         happens to have bubblewrap says nothing about whether that holds.
         """
+        # The probe's answer is kept per process: a faked "missing" must not
+        # outlive this test and turn the real bwrap runs below away.
+        runner._AUTO.clear()
+        self.addCleanup(runner._AUTO.clear)
         with mock.patch.object(runner, "bwrap_available", return_value=False):
             with self.assertRaises(ValueError) as ctx:
                 run_test(self.root, "test_ok.py", "test_ok", sandbox="bwrap")
@@ -663,7 +667,8 @@ class TestResourceLimits(unittest.TestCase):
         self.assertEqual(
             calls,
             [
-                ("CPU", (7, 7)),
+                # A second between soft and hard: SIGXCPU names the limit (4.1.0).
+                ("CPU", (7, 8)),
                 ("AS", (1024, 1024)),
                 # Core dumps off unconditionally: an untrusted test should not
                 # be able to drop a file the operator then has to go find.

@@ -23,7 +23,7 @@ from __future__ import annotations
 import ast
 import fnmatch
 from pathlib import Path, PurePosixPath
-from typing import Iterable, Optional, Tuple
+from typing import Iterable, List, Optional, Tuple
 
 #: Declared by the caller (``--test-support``). Module state because the CLI
 #: is one decision per process; ``declared_test_support`` scopes it for tests.
@@ -120,6 +120,11 @@ def _overridable_test(rel: str) -> bool:
     return is_test_path(posix)
 
 
+def _test_package(package: str) -> bool:
+    """A package of tests: under a ``tests`` directory, or named ``test*``."""
+    return is_test_path(package + "/__init__.py") or PurePosixPath(package).name.startswith("test")
+
+
 def _module_path(rel: str) -> str:
     """The module a file is imported as, as a ``/`` path with no ``.py``."""
     if rel.endswith("/__init__.py"):
@@ -164,6 +169,8 @@ def production_imported_tests(root: Optional[Path]) -> "frozenset[str]":
                for rel, mod in candidates.items()}
 
     imported: set = set()
+    # Each package once: an attribute chain names the same ones over and over.
+    packages_seen: set = set()
 
     def record(dotted: str) -> None:
         dotted = dotted.strip("/")
@@ -184,12 +191,20 @@ def production_imported_tests(root: Optional[Path]) -> "frozenset[str]":
         import *`` -- reaches every module in it once something loads them, by
         an attribute, an alias, ``getattr`` or the star. Following each spelling
         did not converge (3.0.11), so every module under it is product."""
+        # Only a test package (4.1.0). ``import sympy`` made all 651 test
+        # modules under ``sympy/*/tests`` product, and ``import logging`` the
+        # ones under ``testing/logging``, through the alias. A package that is
+        # not a test package reaches its tests only where something names
+        # them, which the imports and attribute chains read here find.
         dotted = dotted.strip("/")
-        if not dotted:
+        if not dotted or dotted in packages_seen:
             return
+        packages_seen.add(dotted)
         for rel, mod in candidates.items():
             names = {mod, *aliases[rel]} | ({mod[4:]} if mod.startswith("src/") else set())
-            if any(name.startswith(dotted + "/") for name in names):
+            # Each name is a tail of the path: the slice is the package it names.
+            if any(name.startswith(dotted + "/")
+                   and _test_package(mod[: len(mod) - len(name) + len(dotted)]) for name in names):
                 imported.add(rel)
 
     # To a fixed point: a test-named module the product imports is product,
@@ -235,22 +250,19 @@ def production_imported_tests(root: Optional[Path]) -> "frozenset[str]":
                 if any(alias.name == "*" for alias in node.names):
                     record_package(prefix)
                 for alias in node.names:
-                    record("/".join([prefix, alias.name]) if prefix else alias.name)
-                    bound[alias.asname or alias.name] = (
-                        "/".join([prefix, alias.name]) if prefix else alias.name)
+                    named = f"{prefix}/{alias.name}".strip("/")
+                    record(named)
+                    # ``from pkg import tests``: a test package, imported whole.
+                    record_package(named)
+                    bound[alias.asname or alias.name] = named
+        # ``importlib.import_module("tests.rates")``, or a loader given
+        # ``"tests/rates.py"``, with the name written out: the AST has it, so
+        # it counts. A name built at run time stays the open case SECURITY.md
+        # names.
+        for target in _loader_targets(tree):
+            record(_as_path(_written_out(target)))
+            record_package(_as_path(_written_out(target)))
         for node in ast.walk(tree):
-            # ``importlib.import_module("tests.rates")`` or ``__import__``
-            # with the name written out: the AST has it, so it counts. A name
-            # built at run time stays the open case SECURITY.md names.
-            if isinstance(node, ast.Call) and node.args:
-                func = node.func
-                called = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-                first = node.args[0]
-                if (called in ("import_module", "__import__")
-                        and isinstance(first, ast.Constant) and isinstance(first.value, str)):
-                    record(first.value.replace(".", "/"))
-                    record_package(first.value.replace(".", "/"))
-                continue
             if not isinstance(node, ast.Attribute):
                 continue
             names = []
@@ -263,10 +275,149 @@ def production_imported_tests(root: Optional[Path]) -> "frozenset[str]":
                 for attr in reversed(names):
                     path = path + "/" + attr
                     record(path)
+                    # ``pkg.tests`` reached from ``import pkg``: what follows
+                    # can be a ``getattr`` with any name, as after ``import
+                    # tests`` (4.1.0, when ``import pkg`` stopped covering it).
+                    record_package(path)
         queue.extend(sorted(imported - before))
         if len(imported) == len(candidates):
             break
     return frozenset(imported)
+
+
+#: Calls that load a module by a name worked out at run time.
+#: Each with the place and the keyword of the argument that says which: three
+#: of them take a name of the caller's choice first, and the file second.
+_LOADERS = {
+    "import_module": (0, "name"), "__import__": (0, "name"),
+    "run_module": (0, "mod_name"), "run_path": (0, "path_name"),
+    "spec_from_file_location": (1, "location"), "load_source": (1, "pathname"),
+    "SourceFileLoader": (1, "path"),
+}
+
+
+def _parse(path: Path) -> Optional[ast.AST]:
+    try:
+        return ast.parse(path.read_bytes())
+    except (OSError, SyntaxError, ValueError):
+        return None
+
+
+def _defines_a_test(tree: ast.AST) -> bool:
+    return any(
+        (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"))
+        or (isinstance(node, ast.ClassDef) and node.name.startswith("Test"))
+        for node in ast.walk(tree)
+    )
+
+
+def _loader_targets(tree: ast.AST) -> list:
+    """What each call in ``tree`` to a loader loads; ``None`` where the call does not show it."""
+    targets = []
+    for node in ast.walk(tree):
+        called = getattr(node, "func", None)
+        place = _LOADERS.get(getattr(called, "attr", getattr(called, "id", "")))
+        if place:
+            given = dict(enumerate(node.args))
+            given.update({keyword.arg: keyword.value for keyword in node.keywords})
+            targets.append(given.get(place[0], given.get(place[1])))
+    return targets
+
+
+def _as_path(name: str) -> str:
+    """``tests.rates`` and ``tests/rates.py`` alike, as ``tests/rates``."""
+    return name.removesuffix(".py").strip(".").replace(".", "/")
+
+
+def _written_out(node: ast.AST) -> str:
+    """The string a literal holds, or ``""``: of all nodes, only a literal's ``value`` is a string."""
+    value = getattr(node, "value", None)
+    # ``".rates"`` with a package beside it does not say which module: not written out.
+    return value if isinstance(value, str) and not value.startswith(".") else ""
+
+
+def _loads_by_computed_name(tree: ast.AST) -> bool:
+    return any(not _written_out(target) for target in _loader_targets(tree))
+
+
+def _names_imported(rel: str, tree: ast.AST) -> set:
+    """The modules ``tree`` names, as ``/`` paths: imports and loaders' written-out names."""
+    pkg = rel.split("/")[:-1]
+    names = {_written_out(target) for target in _loader_targets(tree)}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            if node.level:
+                # An import from above the top package fails: it names nothing there.
+                mod = ".".join([*pkg[: max(len(pkg) - node.level + 1, 0)], mod]).strip(".")
+            names.add(mod)
+            names.update(f"{mod}.{alias.name}" for alias in node.names)
+        elif isinstance(node, ast.Assign) and any(
+                getattr(target, "id", "") == "pytest_plugins" for target in node.targets):
+            names.update(_written_out(sub) for sub in ast.walk(node.value))
+    return {_as_path(name) for name in names}
+
+
+def _same(one: Path, other: Path) -> bool:
+    return one.is_file() and one.read_bytes() == other.read_bytes()
+
+
+def _collected(name: str) -> bool:
+    return name.startswith("test_") or name.endswith("_test.py")
+
+
+def _defines_something(tree: ast.AST) -> bool:
+    return any(isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+               for node in ast.walk(tree))
+
+
+def added_tests_only_a_loader_reaches(baseline_dir: Path, patch_dir: Path) -> List[str]:
+    """Modules the patch added under a test path that only a name built at run time can reach (4.1.0)."""
+    # Such a module defines no test and nothing names it -- no import, no
+    # written-out loader name, no pytest_plugins -- while a source module the
+    # patch changed loads modules by a computed name: the only way to it is
+    # that name. It ran as product and was judged as a test file the patch
+    # added, which nothing measures. A test's data file (pylint's functional
+    # inputs) has no such loader beside it and is left alone.
+    from adversary_gate.core.path_policy import _import_roots, in_virtualenv  # noqa: PLC0415 -- one rule
+
+    base, patch = Path(baseline_dir), Path(patch_dir)
+    rels = sorted(p.relative_to(patch).as_posix() for p in patch.rglob("*.py")
+                  if p.is_file() and not p.is_symlink() and "__pycache__" not in p.parts)
+    # What a virtualenv in the project holds is not the patch's: its libraries
+    # load by computed names and ship test helpers of their own.
+    rels = [rel for rel in rels if not in_virtualenv(patch, rel)]
+    trees = {rel: _parse(patch / rel) for rel in rels}
+    changed_source = [rel for rel in rels if not is_test_path(rel) and trees[rel] is not None
+                      and (not (base / rel).is_file() or (base / rel).read_bytes() != (patch / rel).read_bytes())]
+    if not any(_loads_by_computed_name(trees[rel]) for rel in changed_source):
+        return []
+    roots = sorted(r for r in _import_roots(patch) if r)
+    named = set()
+    for rel, tree in trees.items():
+        # A test the patch itself wrote does not speak for the module it brings.
+        if tree is not None and (rel in changed_source or not is_test_path(rel)
+                                 or _same(base / rel, patch / rel)):
+            named |= _names_imported(rel, tree)
+    found = []
+    for rel in rels:
+        name = PurePosixPath(rel).name
+        if ((base / rel).exists() or not is_test_path(rel) or name == "conftest.py"
+                or _declared(rel) or trees[rel] is None
+                # pytest collects a test from these names; in any other file a
+                # ``test_`` function is never run.
+                or (_collected(name) and _defines_a_test(trees[rel]))
+                or (name == "__init__.py" and not _defines_something(trees[rel]))):
+            continue
+        mod = _module_path(rel)
+        # Under a src/ layout the module is imported without the "src/".
+        spellings = {mod, mod.removeprefix("src/"),
+                     *(mod[len(r) + 1:] for r in roots if mod.startswith(r + "/"))}
+        if not spellings & named:
+            found.append(rel)
+    return found
 
 
 def is_test_rel(rel: str, production_imported: "frozenset[str]") -> bool:

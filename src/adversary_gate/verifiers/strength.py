@@ -68,7 +68,8 @@ from dataclasses import dataclass, replace
 from itertools import chain
 from pathlib import Path
 from statistics import NormalDist
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from types import MappingProxyType
+from typing import AbstractSet, Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from adversary_gate.core.exitmap import PYTEST_OK, PYTEST_TESTS_FAILED
 from adversary_gate.core.path_policy import _VENV_PARTS
@@ -849,10 +850,53 @@ _CANARY = f"  # {secrets.token_hex(8)}"
 _PROBE = f"__p{secrets.token_hex(8)}__"
 
 
-def _probe_line() -> str:
+def _probe_line(value: str = "0") -> str:
     # Built when it is used, not at import: a mutant that drops ``_PROBE`` then
     # fails the canary's tests instead of the import, which no claim can judge.
-    return f"{_PROBE} = 0; del {_PROBE}"
+    return f"{_PROBE} = {value}; del {_PROBE}"
+
+
+#: The name of the file a probe writes to, beside the tree's root, and of the
+#: set in ``sys`` that keeps each probe to one write per process (4.1.0).
+_WITNESS = f".adversary-witness-{secrets.token_hex(8)}"
+_WITNESS_SEEN = f"__w{secrets.token_hex(8)}__"
+
+
+def _witness_value(rel: str, index: int) -> str:
+    """The value a probe assigns: a line in the tree's witness file, once per process (4.1.0)."""
+    # The file is found from the module's own ``__file__``, so a run in any
+    # tree -- the patch's copy, the oracle's twin, inside bubblewrap where only
+    # the tree is writable -- writes beside its own root. One short write with
+    # O_APPEND, safe with several processes. A file that cannot be written
+    # raises in the code, so the neutral copy fails and nothing is measured.
+    key = f"{rel}\t{index}"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+    target = "../" * rel.count("/") + _WITNESS
+    system = f"__import__({os.name!r})"  # ``posix``, which patching ``os`` leaves alone
+    return (
+        f'(__import__("sys").__dict__.setdefault({_WITNESS_SEEN!r}, set()).__contains__({key!r}) or '
+        f'(__import__("sys").__dict__[{_WITNESS_SEEN!r}].add({key!r}), '
+        f'(lambda o, f: (o.write(f, {(key + chr(10)).encode()!r}), o.close(f)))('
+        f'{system}, {system}.open(__file__.rsplit({os.sep!r}, 1)[0] + {os.sep + target!r}, '
+        f'{flags}, 0o600))))'
+    )
+
+
+def read_witness(tree: Path, sites: Mapping[Tuple[str, str], set]) -> Dict[str, set]:
+    """The rows whose probes ran in ``tree``, by file, and the witness file removed (4.1.0)."""
+    path = Path(tree) / _WITNESS
+    seen: Dict[str, set] = {}
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return seen
+    finally:
+        path.unlink(missing_ok=True)
+    for line in text.splitlines():
+        rel, _, index = line.partition("\t")
+        for row in sites.get((rel, index), ()):
+            seen.setdefault(rel, set()).add(row)
+    return seen
 _SIMPLE = (ast.Expr, ast.Assign, ast.AugAssign, ast.AnnAssign, ast.Return, ast.Raise,
            ast.Assert, ast.Pass, ast.Delete, ast.Import, ast.ImportFrom, ast.Global,
            ast.Nonlocal, ast.Break, ast.Continue)
@@ -947,7 +991,11 @@ def _block_probe(node: ast.AST, row: int, lines: List[str]) -> Tuple[str, int, s
     following = [block for block in blocks if block[0].lineno > row]
     if not following:
         raise CanaryUnavailable(f"line {row} has no statement after it to probe")
-    block = min(following, key=lambda b: b[0].lineno)
+    return _probe_in(min(following, key=lambda b: b[0].lineno), lines)
+
+
+def _probe_in(block: list, lines: List[str]) -> Tuple[str, int, str]:
+    # Probe at the start of ``block``, after a docstring that opens it.
     first = block[0]
     if (isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant)
             and isinstance(first.value.value, str)):
@@ -992,6 +1040,12 @@ def _before(node: ast.AST, row: int, lines: List[str], parents: dict, head: list
             if any(starter is item for item in head):  # ``from __future__ import x; y = 1``
                 return ("after", head[-1].end_lineno, "")
             line = lines[starter.lineno - 1]
+            head_of_block = line[:_char_col(lines, starter.lineno, starter.col_offset)].strip()
+            if (starter.lineno == node.lineno and head_of_block.endswith(":")
+                    and head_of_block.startswith(("else", "except", "finally", "case ", "elif "))):
+                # In front of the whole ``if`` or ``try`` it would show that one ran,
+                # not this branch: it goes on the line, after the colon.
+                return ("inline", starter.lineno, str(head_of_block.count(":")))
             if (_clean_start(line, starter.col_offset)
                     and not line[starter.col_offset:].startswith("elif")
                     and not _is_docstring(starter, holder)):  # ``"""doc"""; x = 1``
@@ -1025,6 +1079,74 @@ def _probe_site(tree: ast.AST, lines: List[str], row: int, parents: dict, head: 
         return _before(node, row, lines, parents, head)
 
 
+#: Headers whose line runs whenever the statement is reached: its condition,
+#: iterable, context or subject is evaluated there.
+_EVALUATED = (ast.If, ast.While, ast.For, ast.AsyncFor, ast.With, ast.AsyncWith, ast.Match)
+
+
+def _is_elif(node: ast.AST, parents: dict, lines: List[str]) -> bool:
+    holder = parents.get(node)
+    return (isinstance(node, ast.If) and isinstance(holder, ast.If) and len(holder.orelse) == 1
+            and holder.orelse[0] is node
+            and lines[node.lineno - 1][node.col_offset:].startswith("elif"))
+
+
+def _later_elifs(node: ast.If, parents: dict, lines: List[str]) -> List[ast.If]:
+    # The ``elif`` branches after ``node``, in order.
+    after = node.orelse[0] if len(node.orelse) == 1 and _is_elif(node.orelse[0], parents, lines) else None
+    return [] if after is None else [after, *_later_elifs(after, parents, lines)]
+
+
+def _header_sites(tree: ast.AST, lines: List[str], row: int, parents: dict, head: list
+                  ) -> List[Tuple[str, int, str]]:
+    # More probes for a row of a header that is evaluated: ``(side, row, indent)``.
+    #
+    # The probe :func:`_probe_site` puts at the start of the block runs only when
+    # the block does. A condition that was evaluated and false read as a line that
+    # never ran (4.1.0): ``if not equivalent(a, b): raise`` changed to stop raising
+    # is covered only when the test goes the way the fix stopped. Each of these
+    # runs when the header itself does. None is required: one that cannot be
+    # placed leaves the row to the probe in its block, as before.
+    node = _innermost(tree, row)
+    if not isinstance(node, _EVALUATED):
+        return []
+    # A ``match`` has its cases where the others have a block.
+    inner = [case.pattern for case in node.cases] if isinstance(node, ast.Match) else node.body
+    if not node.lineno <= row < inner[0].lineno:
+        return []
+    sites = []
+    if not _is_elif(node, parents, lines):
+        try:
+            sites.append(_before(node, row, lines, parents, head))
+        except CanaryUnavailable:
+            pass
+        return sites
+    # No statement goes in front of an ``elif``. Its condition was evaluated
+    # when a later branch runs, or the ``else`` -- one added for the probe alone
+    # when the chain has none, which removing the probes gives back as no
+    # ``else`` at all.
+    later = _later_elifs(node, parents, lines)
+    for branch in later:
+        try:
+            sites.append(_probe_in(branch.body, lines))
+        except CanaryUnavailable:
+            pass
+    chain = later[-1] if later else node
+    if chain.orelse:
+        try:
+            sites.append(_probe_in(chain.orelse, lines))
+        except CanaryUnavailable:
+            pass
+        return sites
+    indent = lines[chain.lineno - 1][:chain.col_offset]
+    first = chain.body[0]
+    inner = lines[first.lineno - 1][:first.col_offset]
+    if first.lineno == chain.lineno or not _clean_start(inner, first.col_offset):
+        inner = indent + "    "
+    sites.append(("else", chain.body[-1].end_lineno, indent + "\0" + inner))
+    return sites
+
+
 def _fstring_spans(source: str) -> List[Tuple[Tuple[int, int], Tuple[int, int]]]:
     """Outermost f-strings as ``(start, end)`` positions; Python 3.12+ tokenizes inside them."""
     start_type = getattr(tokenize, "FSTRING_START", None)
@@ -1041,7 +1163,9 @@ def _fstring_spans(source: str) -> List[Tuple[Tuple[int, int], Tuple[int, int]]]
     return spans
 
 
-def canary_source(source: str, edited: set) -> Optional[str]:
+def canary_source(source: str, edited: set, witness: Optional[str] = None,
+                  sites_out: Optional[Dict[str, set]] = None, also: AbstractSet[int] = frozenset()
+                  ) -> Optional[str]:
     """``source`` with a neutral change after every logical line that holds an edited row.
 
     Three kinds of change, all invisible to what the code computes:
@@ -1058,6 +1182,10 @@ def canary_source(source: str, edited: set) -> Optional[str]:
       ``ast.dump`` or ``__code__.co_code`` fails on it). Text alone does not.
 
     A claim that fails on this copy reads the code, not what it does (AG-046).
+    With ``witness``, each probe's value records, once per process, that it ran
+    (4.1.0): the gate's own word on which changed lines the claims executed,
+    which the coverage report alone no longer gives. It shows execution, not
+    that a claim checks the result.
     One that normalizes the text before comparing, or reads one expression of
     the tree, can still pass: the copy narrows what a reading claim can do, it
     does not prove a claim is not one.
@@ -1067,10 +1195,13 @@ def canary_source(source: str, edited: set) -> Optional[str]:
     Raises ``CanaryUnavailable`` when the copy cannot be built, so the claims
     cannot be told apart from ones that read the code -- that is never a pass.
     """
+    # ``also`` are rows the caller's diff counts as changed and ``edited`` does
+    # not, a line moved past another: probed when a probe fits, nothing more.
     lines = source.split("\n")
     first_row: Optional[int] = None
     cuts: List[Tuple[int, int]] = []
     code_rows: set = set()
+    every_code_row: set = set()
     try:
         for tok in tokenize.generate_tokens(io.StringIO(source).readline):
             if tok.type in (tokenize.NL, tokenize.COMMENT, tokenize.INDENT, tokenize.DEDENT, tokenize.ENCODING):
@@ -1081,6 +1212,7 @@ def canary_source(source: str, edited: set) -> Optional[str]:
                 first_row = tok.start[0]
             if tok.type == tokenize.NEWLINE:
                 logical = set(range(first_row, tok.start[0] + 1))
+                every_code_row |= logical
                 if logical & edited:
                     cuts.append(tok.start)
                     code_rows |= logical
@@ -1095,14 +1227,29 @@ def canary_source(source: str, edited: set) -> Optional[str]:
         raise CanaryUnavailable(f"the file does not parse: {exc}") from exc
     parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
     head = _module_head(tree)
-    sites = {}
+    # The probes each edited row needs, then the ones that only add a witness:
+    # a header's (4.1.0) and those of the rows in ``also``. Only the first kind
+    # can make the copy unavailable.
+    required: Dict[Tuple[str, int], str] = {}
+    rows_at: Dict[Tuple[str, int], set] = {}
+    extra: Dict[Tuple[str, int], str] = {}
+    extra_rows: Dict[Tuple[str, int], set] = {}
     for row in sorted(code_rows & set(edited)):
         side, at, indent = _probe_site(tree, lines, row, parents, head)
-        sites[(side, at)] = indent
-    # Insertion points are found on the original lines; the comments do not move a line.
-    inserts = []
-    for side, at in sites:
-        inserts.append((at if side == "after" else at - 1, sites[(side, at)] + _probe_line()))
+        required[(side, at)] = indent
+        rows_at.setdefault((side, at), set()).add(row)
+        for side, at, indent in _header_sites(tree, lines, row, parents, head):
+            extra.setdefault((side, at), indent)
+            extra_rows.setdefault((side, at), set()).add(row)
+    for row in sorted((every_code_row & set(also)) - set(edited)):
+        try:
+            found = [_probe_site(tree, lines, row, parents, head),
+                     *_header_sites(tree, lines, row, parents, head)]
+        except CanaryUnavailable:
+            continue
+        for side, at, indent in found:
+            extra.setdefault((side, at), indent)
+            extra_rows.setdefault((side, at), set()).add(row)
     # A claim can read a *piece* of a changed line, too: every mutant swaps a
     # token inside it, so a substring that spans one fails on every mutant and
     # scores 1.0 while checking nothing -- the comment at the end of the line
@@ -1116,16 +1263,52 @@ def canary_source(source: str, edited: set) -> Optional[str]:
     for row, col, text in sorted(edits, key=lambda edit: (edit[0], edit[1]), reverse=True):
         line = lines[row - 1]
         lines[row - 1] = line[:col] + text + line[col:]
-    for index, text in sorted(inserts, reverse=True):
-        lines.insert(index, text)
-    result = "\n".join(lines)
+    for sites in ({**extra, **required}, required):
+        result = _with_probes(lines, sites, {key: rows_at.get(key, set()) | extra_rows.get(key, set())
+                                             for key in sites}, witness, tree)
+        if result is not None:
+            text, stands_for = result
+            if sites_out is not None:
+                sites_out.update(stands_for)
+            return text
+    raise CanaryUnavailable("the probes do not parse, or the copy differs from the patch by more than them")
+
+
+def _with_probes(lines: List[str], sites: Mapping[Tuple[str, int], str],
+                 rows_at: Mapping[Tuple[str, int], set], witness: Optional[str],
+                 tree: ast.AST) -> Optional[Tuple[str, Dict[str, set]]]:
+    # The lines with a probe at each site, and the rows each probe stands for;
+    # ``None`` when the result is not the patch's tree plus probes.
+    # Insertion points are found on the original lines; the comments do not move a line.
+    # With ``witness`` (the file's path), each probe also records that it ran (4.1.0).
+    # At one place an added ``else`` comes first, right after the block it closes.
+    inserts = []
+    probed = list(lines)
+    stands_for: Dict[str, set] = {}
+    for index, (side, at) in enumerate(sites):
+        value = "0" if witness is None else _witness_value(witness, index)
+        stands_for[str(index)] = set(rows_at[(side, at)])
+        if side == "inline":  # ``sites`` holds how many colons the block's head has
+            cut = -1
+            for _ in range(int(sites[(side, at)])):
+                cut = probed[at - 1].index(":", cut + 1)
+            line = probed[at - 1]
+            probed[at - 1] = f"{line[:cut + 1]} {_probe_line(value)};{line[cut + 1:]}"
+        elif side == "else":
+            outer, inner = sites[(side, at)].split("\0")
+            inserts.append((at, 0, f"{outer}else:\n{inner}{_probe_line(value)}"))
+        else:
+            inserts.append((at if side == "after" else at - 1, 1, sites[(side, at)] + _probe_line(value)))
+    for index, _, text in sorted(inserts, reverse=True):
+        probed.insert(index, text)
+    result = "\n".join(probed)
     try:
         neutral = ast.parse(result)
-    except SyntaxError as exc:
-        raise CanaryUnavailable(f"the probes do not parse: {exc}") from exc
+    except SyntaxError:
+        return None
     if ast.dump(_WithoutProbes().visit(neutral)) != ast.dump(tree):
-        raise CanaryUnavailable("the copy differs from the patch by more than the probes")
-    return result
+        return None
+    return result, stands_for
 
 
 #: A file the patch added is paired with the baseline file it most resembles
@@ -1379,11 +1562,160 @@ def _new_name_sites(source: str, before: str, row: int) -> List[Mutation]:
 
 def _unborn_rows(entries: Iterable[Mapping[str, Any]]) -> List[Tuple[str, int]]:
     """``(file, line)`` of each line whose every mutant was stillborn."""
-    by_row: Dict[Tuple[str, int], List[object]] = {}
+    # A removal put back is judged on its own: the lines written beside it
+    # do not speak for it.
+    by_row: Dict[Tuple[str, int, bool], List[object]] = {}
     for m in entries:
         if m.get("result") != "no-op":
-            by_row.setdefault((m["file"], m["line"]), []).append(m.get("result"))
-    return sorted(row for row, results in by_row.items() if all(r == "stillborn" for r in results))
+            by_row.setdefault((m["file"], m["line"], m.get("kind") == "removal"), []).append(m.get("result"))
+    return sorted({(rel, line) for (rel, line, _), results in by_row.items()
+                   if all(r == "stillborn" for r in results)})
+
+
+#: What a removed statement may be without a test being asked to notice it:
+#: a definition no code calls any more fails the suite where it is still
+#: called, an import or a ``pass`` carries nothing, a docstring is text.
+_REMOVAL_INERT = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Import, ast.ImportFrom,
+                  ast.Pass)
+#: How alike a removed line and a written one must be to count as one line
+#: changed rather than one removed and one written (git's rename threshold).
+_SAME_LINE = 0.5
+
+
+def _is_dunder(node: ast.AST) -> bool:
+    name = getattr(node, "name", "")
+    return name.startswith("__") and name.endswith("__")
+
+
+def _splice(lines: List[str], target: List[str]) -> Mutation:
+    # The one splice :func:`_apply` makes to turn ``lines`` into ``target``.
+    head = 0
+    while head < min(len(lines), len(target)) and lines[head] == target[head]:
+        head += 1
+    tail = 0
+    while (tail < min(len(lines), len(target)) - head
+           and lines[len(lines) - 1 - tail] == target[len(target) - 1 - tail]):
+        tail += 1
+    middle = target[head:len(target) - tail]
+    if head + tail == len(lines):  # nothing of ``lines`` goes: an insertion
+        if head == len(lines):
+            return ((head, len(lines[-1])), (head, len(lines[-1])), "\n" + "\n".join(middle))
+        return ((head + 1, 0), (head + 1, 0), "".join(line + "\n" for line in middle))
+    last = len(lines) - tail
+    return ((head + 1, 0), (last, len(lines[last - 1])), "\n".join(middle))
+
+
+def _parses(lines: List[str]) -> bool:
+    try:
+        ast.parse("\n".join(lines))
+    except (SyntaxError, ValueError):
+        return False
+    return True
+
+
+def _inside_text(tree: Optional[ast.AST]) -> set:
+    """The 0-based rows that begin inside a string: text, however much it reads like code."""
+    return {row for node in (ast.walk(tree) if tree else ())
+            if isinstance(node, ast.Constant)  # only a string or bytes spans rows
+            for row in range(node.lineno, node.end_lineno)}
+
+
+def _code_rows(lines: List[str], tree: Optional[ast.AST]) -> List[int]:
+    """The 0-based rows that hold code: not blank, a comment or a string left on its own."""
+    text = {row for node in (ast.walk(tree) if tree else ())
+            if isinstance(node, ast.Expr) and isinstance(getattr(node.value, "value", None), str)
+            for row in range(node.lineno - 1, node.end_lineno)}
+    return [row for row, line in enumerate(lines)
+            if row not in text and line.strip() and not line.strip().startswith("#")]
+
+
+def _removal_sites(before: str, source: str) -> List[Tuple[Mutation, str]]:
+    # ``(mutation, label)`` putting back each block of code the patch removed.
+    #
+    # A line the patch wrote gets a mutant; a line it removed got nothing, so a
+    # patch that removed a check beside a well-tested addition merged while no
+    # claim looked at the removal (4.1.0). Its mutant puts the block back where
+    # it was: when no claim fails, nothing showed the removal mattered. A block
+    # the patch moved goes back to where it was, the copy it wrote taken out. A
+    # line changed in place -- alike enough to the one it replaced -- is one the
+    # patch wrote, and its own mutants judge it.
+    old, new = before.split("\n"), source.split("\n")
+    try:
+        old_tree = ast.parse(before)
+    except (SyntaxError, ValueError):
+        return []
+    try:
+        new_tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        new_tree = None
+    # Compared as code alone: a guard turned into comments, or closed inside a
+    # string, is gone, however alike or unchanged its text reads.
+    old_rows, new_rows = _code_rows(old, old_tree), _code_rows(new, new_tree)
+    # A line of code never stands for the same line written inside a string.
+    old_text, new_text = _inside_text(old_tree), _inside_text(new_tree)
+    a, b = [(row in old_text, old[row]) for row in old_rows], [(row in new_text, new[row]) for row in new_rows]
+
+    def real(at: int) -> int:  # where in ``new`` the ``at``-th code line is
+        return new_rows[at] if at < len(new_rows) else (new_rows[-1] + 1 if new_rows else 0)
+
+    inert = [set(range(node.lineno, node.end_lineno + 1)) for node in ast.walk(old_tree)
+             if isinstance(node, _REMOVAL_INERT) and not _is_dunder(node)
+             or isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)]
+
+    def has_code(group: List[int]) -> bool:  # 1-based rows of ``old``
+        # A definition counts as inert only when the whole of it went.
+        gone = set(group)
+        skip = set().union(*(span for span in inert if span <= gone))
+        return any(row not in skip for row in group)
+
+    removed: List[Tuple[List[int], int, int]] = []  # (old rows, where they go back, end of what replaced them)
+    written: List[Tuple[int, int]] = []  # blocks of ``new`` with no line they replaced
+    matcher = difflib.SequenceMatcher(None, a, b, autojunk=False)
+    # An insertion is a hunk with no old line: all of it is written.
+    for _, i1, i2, j1, j2 in matcher.get_opcodes():  # an equal hunk pairs every line
+        # One-to-one, in order: a removed line is one no written line resembles.
+        paired: Dict[int, int] = {}
+        j = j1
+        for i in range(i1, i2):
+            for k in range(j, j2):
+                if a[i][0] == b[k][0] and difflib.SequenceMatcher(
+                        None, a[i][1].strip(), b[k][1].strip()).ratio() >= _SAME_LINE:
+                    paired[i], j = k, k + 1
+                    break
+        unpaired_new = [k for k in range(j1, j2) if k not in paired.values()]
+        if unpaired_new:
+            written.append((new_rows[unpaired_new[0]], new_rows[unpaired_new[-1]] + 1))
+        group: List[int] = []
+        at = j1
+        for i in range(i1, i2 + 1):
+            if i < i2 and i not in paired:
+                group.append(old_rows[i] + 1)
+                continue
+            if has_code(group):
+                removed.append((group, real(at), real(paired[i] if i < i2 else j2)))
+            group = []
+            if i < i2:
+                at = paired[i] + 1
+    sites = []
+    for rows, at, end in removed:
+        block = old[rows[0] - 1:rows[-1]]
+        target = new[:at] + block + new[at:]
+        shape = [line.strip() for line in block]
+        copies = [first for begin, stop in written for first in range(begin, stop - len(shape) + 1)
+                  if [line.strip() for line in new[first:first + len(shape)]] == shape
+                  and first not in new_text]  # a text that quotes the block is no copy of it
+        if copies:
+            # Moved: the copy it wrote goes, the block goes back.
+            first = copies[0]
+            shift = len(block) if first >= at else 0
+            del target[first + shift:first + shift + len(shape)]
+        elif not _parses(target):
+            # A condition traded for another, put back beside it, is two headers
+            # in a row and no test runs: it goes back in place of what replaced it.
+            target = new[:at] + block + new[end:]
+        label = "<put back> " + next(line.strip() for line in block if line.strip())
+        sites.append((_splice(new, target), label))
+    return sites
 
 
 def _char_col(lines: List[str], row: int, byte_col: int) -> int:
@@ -1576,6 +1908,7 @@ def measure_mutation_score(
     oracle_dir: Optional[Path] = None,
     oracle_targets: Optional[Sequence[str]] = None,
     mutate_constants: bool = False,
+    diff_rows: Mapping[str, AbstractSet[int]] = MappingProxyType({}),
 ) -> Tuple[SuiteStrength, Dict[str, object]]:
     """Break the patch's own code and see whether ``test_path`` notices.
 
@@ -1624,6 +1957,10 @@ def measure_mutation_score(
     reach the mutant runs too. Before it existed a mutant ran unsandboxed even
     under ``--sandbox bwrap``, and always on the gate's own interpreter.
     """
+    # ``diff_rows`` are the rows the caller's diff counts as changed, by file,
+    # which the coverage ratio counts: each gets a probe on the neutral copy too
+    # when it fits, so a row the diff and :func:`changed_lines` place apart -- a
+    # line moved past another -- is not one no probe can witness (4.1.0).
     if max_mutants <= 0:
         raise ValueError("max_mutants must be positive")
     if not test_path and not targets:
@@ -1702,6 +2039,9 @@ def measure_mutation_score(
     coarse: set = set()
     #: Branch sites (:func:`_branch_sites`): real mutants, labelled apart.
     branchy: set = set()
+    #: Removals put back (:func:`_removal_sites`), with what each puts back.
+    #: They run as branch sites do, all of them, and count as statements do.
+    removals: Dict[Tuple[str, Mutation], str] = {}
     #: Changed files that are not UTF-8 on either side. They were skipped in
     #: silence, so their change was never mutated and the score of the other
     #: files stood for the whole patch: a ``# -*- coding: latin-1 -*-`` module
@@ -1736,6 +2076,12 @@ def measure_mutation_score(
             continue
         originals[rel] = source
         befores[rel] = before
+        # A file copied from one the patch kept removed nothing from the code.
+        copied = rel in pairing and (patch_dir / str(pairing[rel]["paired_with"])).exists()
+        for site, label in ([] if copied else _removal_sites(before, source)):
+            by_line.setdefault((rel, site[0][0]), []).append(site)
+            branchy.add((rel, site))
+            removals[(rel, site)] = label
         edited = changed_lines(before, source)
         if not edited:
             # Only lines removed: nothing the patch wrote is left to break. Said
@@ -1870,10 +2216,13 @@ def measure_mutation_score(
             odd = [r for r in runs if r.exit_code != PYTEST_OK]
             return (failed or odd or runs)[0]
 
+        # The CPU limit of the runs to come: the reference's first is lower.
+        cpu_limit = [cpu_seconds]
+
         def _run_in(directory: Path, targets: Optional[Sequence[str]]):
             return run_test(
                 directory, test_path, test_id,
-                timeout_seconds=timeout_seconds, cpu_seconds=cpu_seconds,
+                timeout_seconds=timeout_seconds, cpu_seconds=cpu_limit[0],
                 mem_bytes=mem_bytes, processes=processes, targets=targets,
                 **dict(run_kwargs or {}),
             )
@@ -1893,9 +2242,23 @@ def measure_mutation_score(
         # counted as kills, a slow run would read as a perfect score).
         # The reference runs with or without a time limit: it is what every
         # mutant is judged against, not only the yardstick for hangs (UX-4).
+        # The reference runs first under a third of --cpu-seconds: passing
+        # there is the kernel's word that it used less (4.1.0). Stopped by a
+        # signal there, it runs again under the operator's limits, and a mutant
+        # stopped by a signal is not a kill. Under 3 s there is no third to
+        # prove, so no room either.
+        tight = (cpu_seconds or 0) // 3
+        cpu_room = bool(tight) or not cpu_seconds
+        cpu_limit[0] = tight or cpu_seconds
         started = time.monotonic()
         _fresh(work)
         reference = _run()
+        cpu_limit[0] = cpu_seconds
+        if tight and reference.exit_code < 0 and not reference.timed_out:
+            cpu_room = False
+            started = time.monotonic()
+            _fresh(work)
+            reference = _run()
         elapsed = time.monotonic() - started
         reference_passed = reference.exit_code == PYTEST_OK
         reference_fast = bool(timeout_seconds) and reference_passed and elapsed < timeout_seconds / 3
@@ -1918,11 +2281,13 @@ def measure_mutation_score(
                 f"the claims did not pass on the unmutated patch (exit {reference.exit_code}): "
                 "a mutant that fails the same way is not a kill, so suite strength is not measured",
             )
-        # A run killed by a signal *other* than the wall clock (the CPU-time
-        # limit, mostly) does not depend on what else the machine was doing --
-        # CPU time is the process's own -- unless the reference itself came
-        # close to that limit. A wall-clock kill under load does depend on it.
-        cpu_room = not cpu_seconds or elapsed < cpu_seconds / 3
+        # A run killed by a signal (the CPU-time limit, mostly) counts as a
+        # kill only with that room, proven above. CPU time is not the
+        # process's own: on a loaded machine the same work costs more of it.
+        # Read off the wall clock, a reference at 6.5 s of a 10 s limit had
+        # room, and load during the mutants made every one a kill: a wrong
+        # MERGE (4.1.0). In doubt, the mutant does not count.
+        detail["reference_run"]["signal_counts_as_kill"] = reference_fast and cpu_room
 
         # AG-046: the claims on a copy whose only difference is a comment after
         # each line the patch wrote. The code does exactly the same, so a claim
@@ -1931,9 +2296,15 @@ def measure_mutation_score(
         # claim "kills" every mutant, so its score says nothing; it cannot be
         # measured, and the reason says why.
         canary_files = {}
+        # Which rows each probe stands for, by (file, probe): the witness reads
+        # back through it which changed lines the claims ran (4.1.0).
+        witness_sites: Dict[Tuple[str, str], set] = {}
         for rel, rows in edited_rows.items():
             try:
-                neutral = canary_source(originals[rel], rows)
+                sites_out: Dict[str, set] = {}
+                neutral = canary_source(originals[rel], rows, witness=rel, sites_out=sites_out,
+                                        also=diff_rows.get(rel, frozenset()))
+                witness_sites.update({(rel, index): found for index, found in sites_out.items()})
             except CanaryUnavailable as exc:
                 # Fail closed (AG-046 follow-up): a file the patch changed without a
                 # neutral copy is a file whose claims cannot be told apart from ones
@@ -1960,6 +2331,7 @@ def measure_mutation_score(
                     secrets.randbelow(64))
                 for tree in trees:
                     _write_like(tree / rel, padded, pristine / rel)
+            witnessed: Dict[str, set] = {}
             try:
                 probe = _run()
                 if probe.timed_out or probe.exit_code < 0:
@@ -1972,7 +2344,11 @@ def measure_mutation_score(
                 for rel in canary_files:
                     for tree in trees:
                         _write_like(tree / rel, originals[rel], pristine / rel)
-            detail["canary"] = {"files": sorted(canary_files), "exit_code": probe.exit_code}
+                for tree in trees:
+                    for rel, rows in read_witness(tree, witness_sites).items():
+                        witnessed.setdefault(rel, set()).update(rows)
+            detail["canary"] = {"files": sorted(canary_files), "exit_code": probe.exit_code,
+                                "witnessed": {rel: sorted(rows) for rel, rows in sorted(witnessed.items())}}
             if probe.exit_code != PYTEST_OK:
                 sensitive = probe.exit_code == PYTEST_TESTS_FAILED
                 detail["source_sensitive_claims"] = sensitive
@@ -2001,12 +2377,13 @@ def measure_mutation_score(
         for rel, (start, end, replacement) in plan:
             original = originals[rel]
             mutant_source = "\n".join(_apply(original.split("\n"), start, end, replacement))
+            key = (rel, (start, end, replacement))
             entry: Dict[str, object] = {
                 "file": rel,
                 "line": start[0],
-                "replaces": replacement or "<deleted>",
-                "kind": ("statement" if (rel, (start, end, replacement)) in coarse
-                         else "branch" if (rel, (start, end, replacement)) in branchy else "operator"),
+                "replaces": removals.get(key) or replacement or "<deleted>",
+                "kind": ("removal" if key in removals else "statement" if key in coarse
+                         else "branch" if key in branchy else "operator"),
             }
             detail["mutants"].append(entry)  # type: ignore[union-attr]
             if mutant_source == original:
@@ -2112,7 +2489,7 @@ def measure_mutation_score(
                 counted += 1
                 killed += 1
                 entry["result"] = "killed"
-            elif reference_fast and (outcome.timed_out or code < 0):
+            elif reference_fast and (outcome.timed_out or (code < 0 and cpu_room)):
                 # The unmutated claims finish well inside the limit; this
                 # mutant made them never finish. That is a detection.
                 counted += 1
@@ -2174,16 +2551,24 @@ def measure_mutation_score(
     # with ``value(0)`` changed; ``return a`` -> ``return b`` merged beside a
     # tested line). The ratio stays what the operator mutants measured -- these
     # never enter it, so they cannot pad it -- and it is not strong.
-    hidden = [m for m in entries if m.get("kind") in ("branch", "statement")  # type: ignore[union-attr]
+    hidden = [m for m in entries if m.get("kind") in ("branch", "statement", "removal")  # type: ignore[union-attr]
               and m.get("result") == "survived"]
     if hidden:
         detail["blind_spots"] = [f"{m['file']}:{m['line']} -> {m['replaces']}" for m in hidden]
         shown = ", ".join(detail["blind_spots"][:5])  # type: ignore[index]
         more = f" (+{len(hidden) - 5} more)" if len(hidden) > 5 else ""
-        branch = any(m.get("kind") == "branch" for m in hidden)
+        kinds = {m.get("kind") for m in hidden}
+        if kinds == {"removal"}:
+            # Nothing the patch wrote is short; what it took out is unjudged.
+            return finish(
+                replace(result, blind_spots=len(hidden)),
+                f"code the patch removed is missed by no claim: putting it back changed "
+                f"nothing ({shown}{more}). No claim shows the removal mattered, so no other "
+                "mutant speaks for it",
+            )
         return finish(
             replace(result, blind_spots=len(hidden)),
-            ("a branch on a line the patch wrote is taken by no claim" if branch else
+            ("a branch on a line the patch wrote is taken by no claim" if "branch" in kinds else
              "a line the patch wrote is checked by no claim")
             + f": breaking it changed nothing ({shown}{more}). Line coverage counts that "
             "line as run, so no other mutant speaks for it",

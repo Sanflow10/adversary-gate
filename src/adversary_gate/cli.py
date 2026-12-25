@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import argparse
 import ast
+import contextlib
+import dataclasses
 import hashlib
 import json
 import os
@@ -25,7 +27,7 @@ import tempfile
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple
+from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
 
 from adversary_gate import __version__
 from adversary_gate.core.exitmap import PYTEST_NO_TESTS, PYTEST_OK, PYTEST_TESTS_FAILED
@@ -49,13 +51,14 @@ from adversary_gate.sandbox.runner import (SandboxResult, build_target, resolve_
 from adversary_gate.verifiers.coverage import (
     UnparseableDiff,
     covered_diff_ratio,
+    emptied_files,
     hidden_text_diffs,
     uncovered_lines,
     validate_diff,
 )
 from adversary_gate.verifiers.discovery import discover_claims
 from adversary_gate.verifiers.suite_ids import (
-    COLLECT_ARGS, SKIP_REPORT_ARGS, collected_ids, skip_sites, skipped_more,
+    COLLECT_ARGS, SKIP_REPORT_ARGS, collected_ids, failing_ids, skip_sites, skipped_more,
 )
 from adversary_gate.verifiers.strength import (
     DEFAULT_CONFIDENCE,
@@ -64,7 +67,9 @@ from adversary_gate.verifiers.strength import (
     kills_to_clear,
     measure_mutation_score,
 )
-from adversary_gate.verifiers.testpaths import is_test_path, set_test_support
+from adversary_gate.verifiers.testpaths import (
+    added_tests_only_a_loader_reaches, is_test_path, set_test_support,
+)
 
 EXIT_MERGE = 0
 EXIT_BLOCK = 1
@@ -258,6 +263,32 @@ def _decisive(verdicts: Sequence[GateVerdict]) -> Optional[GateVerdict]:
     return verdicts[0] if verdicts else None
 
 
+def _strength_shortfall(mutation, lower, args) -> Optional[Dict[str, Any]]:
+    """Why suite strength's lower bound is under the floor, as data (4.1.0)."""
+    # ``survivors``: a claim missed a mutant; a test kills it. ``small_sample``:
+    # everything was measured, every mutant died, and only their number fell
+    # short -- the same test as for ``human_review``. ``unmeasured``: no
+    # survivor, but a changed line no mutant broke, a blind spot, a stillborn
+    # mutant or a file the gate could not judge; a ``def`` line no mutant broke
+    # can swap two parameters, which is not a small sample. Data only: only
+    # ``human_review`` routes the answer.
+    m = mutation or {}
+    if lower is None or lower >= args.suite_strength_floor:
+        return None
+    survived = len(m.get("survivors") or [])
+    needed = _too_few_mutants(m, args)  # None with a survivor
+    return {
+        "kind": "survivors" if survived else "small_sample" if needed else "unmeasured",
+        "mutants_counted": m.get("mutants_counted"),
+        "mutants_killed": m.get("mutants_killed"),
+        "mutants_survived": survived,
+        "lower_bound": lower,
+        "floor": args.suite_strength_floor,
+        "kills_needed": needed,
+        "unbroken_lines": list(m.get("unmutated_lines") or [])[:20],
+    }
+
+
 def _too_few_mutants(mutation, args) -> Optional[int]:
     """How many kills the floor needs, when the only shortfall is the sample's size."""
     # Every mutant measured and killed, none stillborn, no line left without a
@@ -317,8 +348,31 @@ def _only_appends_tests(baseline: Path, patch: Path, rel: str) -> bool:
     ) and len({node.name for node in added.body}) == len(added.body)
 
 
+#: What a time or CPU limit leaves: the wall clock (-1), SIGXCPU, SIGKILL.
+_LIMIT_CODES = frozenset({-1, -24, -9})
+
+
+def _limit_codes(verdict: GateVerdict) -> Dict[str, List[int]]:
+    run = verdict.outcome_run
+    return {"baseline": list(run.baseline_exit_codes) if run else [],
+            "patch": list(run.patch_exit_codes) if run else []}
+
+
+def _stopped_by_a_limit(verdict: GateVerdict) -> bool:
+    """Unverified because a run hit a time or CPU limit (4.1.0); memory does not change with load."""
+    codes = _limit_codes(verdict)
+    return (verdict.outcome is Outcome.UNVERIFIED
+            and bool(_LIMIT_CODES & {*codes["baseline"], *codes["patch"]}))
+
+
+def _suite_kept(compared) -> bool:
+    """A suite red on both sides where nothing new or flaky failed on the patch (4.1.0)."""
+    return compared is not None and not compared["new"] and not compared["flaky"]
+
+
 def _small_change_review(decision, verdicts, full_codes, args, *, coverage_ratio,
-                         mutation, fix_proven, unjudged) -> Optional[Dict[str, Any]]:
+                         mutation, fix_proven, unjudged,
+                         suite_compared=None) -> Optional[Dict[str, Any]]:
     # What a person signs, when the only gap is a change too small to measure.
     # A correct one-line fix kills its one mutant, yet 1 of 1
     # cannot clear the strength floor, so the answer is INCONCLUSIVE -- and a
@@ -331,7 +385,8 @@ def _small_change_review(decision, verdicts, full_codes, args, *, coverage_ratio
             or not verdicts
             or any(v.outcome is not Outcome.VERIFIED for v in verdicts)
             or coverage_ratio is None or coverage_ratio < args.coverage_floor
-            or (full_codes is not None and tuple(full_codes) != (0, 0))):
+            or (full_codes is not None and tuple(full_codes) != (0, 0)
+                and not _suite_kept(suite_compared))):
         return None
     killed = mutation["mutants_killed"]  # a needed count means a measured mutation
     return {
@@ -346,7 +401,8 @@ def _small_change_review(decision, verdicts, full_codes, args, *, coverage_ratio
 
 
 def _reason(decision, verdicts, decisive, full_codes, args, *, coverage_ratio=None,
-            strength_judged=None, strength_unverified=False, mutation=None) -> str:
+            strength_judged=None, strength_unverified=False, mutation=None,
+            suite_compared=None, not_compared=None) -> str:
     """One sentence that agrees with the decision (AG-034).
 
     The claim-level reason explains a decision only when a claim made it. A
@@ -357,6 +413,13 @@ def _reason(decision, verdicts, decisive, full_codes, args, *, coverage_ratio=No
     claim_refuted = any(v.outcome is Outcome.REFUTED for v in verdicts)
     if full_codes is not None and not claim_refuted:
         base_code, patch_code = full_codes
+        new = (suite_compared or {}).get("new")
+        if decision is Decision.BLOCK and new:
+            return (
+                f"the full suite already fails on the baseline, and {len(new)} of its tests "
+                f"that pass there fail on the patch's code ({', '.join(new[:5])}): a test "
+                "outside the claims regressed"
+            )
         if decision is Decision.BLOCK and base_code == 0 and patch_code != 0:
             return (
                 f"the full suite passes on the baseline and fails on the patch "
@@ -378,23 +441,35 @@ def _reason(decision, verdicts, decisive, full_codes, args, *, coverage_ratio=No
             return (
                 f"the full suite was killed on both sides ({_name(base_code)} on the "
                 f"baseline, {_name(patch_code)} on the patch). Name the limit that applies: "
-                f"--full-suite-timeout ({args.full_suite_timeout}) and "
-                f"--full-suite-cpu-seconds ({args.full_suite_cpu_seconds}) stop a run with "
-                f"SIGKILL or SIGXCPU; --full-suite-memory ({args.full_suite_memory}) stops it "
-                "with SIGABRT or SIGSEGV. The collateral check did not run."
+                f"--full-suite-cpu-seconds ({args.full_suite_cpu_seconds}) stops a run with "
+                f"SIGXCPU, and SIGKILL a second later; --full-suite-timeout "
+                f"({args.full_suite_timeout}) is a timeout, not a signal; "
+                f"--full-suite-memory ({args.full_suite_memory}) stops it with SIGABRT or "
+                "SIGSEGV, and the system out of memory with SIGKILL. The collateral check did not run."
             )
         if base_code == patch_code and base_code in (2, 3, 4):
+            # Not the exception's name: it is a mark of a run the memory limit
+            # killed, and a test that failed quoting this reason read as one --
+            # in the gate's own mutation run, a killed mutant as stillborn.
             return (
                 f"the full suite could not run on either side (exit {base_code}: "
-                "the test runner itself failed -- a MemoryError under "
+                "the test runner itself failed -- running out of memory under "
                 f"--full-suite-memory ({args.full_suite_memory} bytes) is the "
                 "measured cause on large suites); the collateral check did not run"
             )
         if (decision is Decision.INCONCLUSIVE and base_code != 0 and patch_code != 0
+                and suite_compared is None
                 and all(v.outcome is Outcome.VERIFIED for v in verdicts)):
             # Red on both sides (3.0.11): this fell through to a held claim's
             # reason, "the patch fixes the test", and named nothing to do. A
             # claim that did not hold still explains itself first.
+            if not_compared:
+                return (
+                    f"the full suite already failed on the baseline (exit {base_code}) and "
+                    f"fails on the patch (exit {patch_code}), and it could not be compared "
+                    f"test by test: {not_compared}; so it cannot tell whether the patch "
+                    "broke anything outside the claims"
+                )
             return (
                 f"the full suite already failed on the baseline (exit {base_code}) and "
                 f"fails on the patch (exit {patch_code}), so it cannot tell whether the "
@@ -462,6 +537,19 @@ NEXT_STEP_ACTIONS = frozenset({
 })
 
 
+def _emptied(args) -> List[str]:
+    """Changed files the ratio judges that only lost lines: nothing of them to count."""
+    if not (args.diff and args.coverage_json):
+        return []
+    try:
+        diff_text = Path(args.diff).read_text(encoding="utf-8", errors="replace")
+        payload = json.loads(Path(args.coverage_json).read_text(encoding="utf-8"))
+        return emptied_files(diff_text, payload, baseline_root=Path(args.baseline),
+                             source_root=Path(args.patch))
+    except (OSError, ValueError):
+        return []
+
+
 def _uncovered(args) -> Dict[str, List[int]]:
     """Changed source lines the coverage ratio counts against the patch.
 
@@ -473,12 +561,14 @@ def _uncovered(args) -> Dict[str, List[int]]:
     try:
         diff_text = Path(args.diff).read_text(encoding="utf-8", errors="replace")
         payload = json.loads(Path(args.coverage_json).read_text(encoding="utf-8"))
-        return uncovered_lines(diff_text, payload, source_root=Path(args.patch))
+        return uncovered_lines(diff_text, payload, source_root=Path(args.patch),
+                               witnessed=getattr(args, "witnessed", None))
     except (OSError, ValueError):
         return {}
 
 
-def _next_steps(decision, verdicts, full_codes, args, *, coverage_ratio, mutation) -> List[Dict[str, Any]]:
+def _next_steps(decision, verdicts, full_codes, args, *, coverage_ratio, mutation,
+                suite_compared=None) -> List[Dict[str, Any]]:
     """What would turn this answer into a MERGE, in a form a coding agent can act on.
 
     Empty on MERGE. Built only from :data:`NEXT_STEP_ACTIONS`: fix the code,
@@ -516,13 +606,23 @@ def _next_steps(decision, verdicts, full_codes, args, *, coverage_ratio, mutatio
                               "why": "a run of this claim died with SIGABRT or SIGSEGV: that is the "
                                      "address-space limit, not a timeout; on Android/Termux use "
                                      "--memory none"})
-            if codes & {-9, -24}:
+            if -24 in codes:
+                steps.append({"action": "raise_limit", "flags": ["--cpu-seconds"],
+                              "why": "a run of this claim was stopped at the CPU-time limit "
+                                     "(SIGXCPU); a loaded machine makes the same work cost more "
+                                     "CPU time, so rerun on a quiet one before raising it"})
+            if -9 in codes:
                 steps.append({"action": "raise_limit", "flags": ["--timeout", "--cpu-seconds"],
-                              "why": "a run of this claim was killed by SIGKILL or SIGXCPU: a "
-                                     "wall-clock or CPU limit"})
+                              "why": "a run of this claim was killed by SIGKILL: the CPU limit's "
+                                     "hard end, or the system out of memory"})
     if full_codes is not None and not any(v.outcome is Outcome.REFUTED for v in verdicts):
         base_code, patch_code = full_codes
-        if base_code == 0 and patch_code < 0:
+        if suite_compared is not None:
+            if suite_compared["new"]:
+                steps.append({"action": "fix_code",
+                              "why": "tests that pass on the baseline fail on the patch: "
+                                     + ", ".join(suite_compared["new"][:5])})
+        elif base_code == 0 and patch_code < 0:
             # Timed out or killed on the patch side only. It may be the patch;
             # it may be a limit the two sides running together pushed it past.
             # The decision stays what it is -- only a rerun can tell.
@@ -661,7 +761,8 @@ def _resolve_coverage(args: argparse.Namespace):
         cov_bytes = cov_path.read_bytes()
         payload = json.loads(cov_bytes.decode("utf-8"))
         measured = covered_diff_ratio(diff_bytes.decode("utf-8", "replace"), payload,
-                                      source_root=Path(args.patch))
+                                      source_root=Path(args.patch),
+                                      witnessed=getattr(args, "witnessed", None))
         detail: Dict[str, Any] = {
             "source": "computed",
             "ratio": None if measured.ratio is None else round(measured.ratio, 6),
@@ -728,6 +829,13 @@ def _aggression(value: str) -> str:
             "use 'normal' or 'nuclear'"
         )
     return value
+
+
+def _diff_rows(args: argparse.Namespace) -> Dict[str, Set[int]]:
+    # The rows ``--diff`` counts as changed, by file: the ones coverage judges.
+    if not args.diff:
+        return {}
+    return validate_diff(Path(args.diff).read_text(encoding="utf-8", errors="replace"))
 
 
 def _diff_paths(args: argparse.Namespace) -> Optional[List[str]]:
@@ -1211,6 +1319,115 @@ def _skipped(stdout: str) -> int:
     )
 
 
+def _suite_failures(on_patch, on_baseline) -> Optional[Dict[str, List[str]]]:
+    """Which tests fail where, for a full suite red on both sides (4.1.0), or ``None``."""
+    # Each side is a list of (output, collected ids, exit code) runs: the
+    # baseline's tests and the patch's own on the patch's code; the baseline
+    # twice. ``new`` failed on the patch's code and in no baseline run,
+    # ``flaky`` in some but not all of them, ``fixed`` in every baseline run
+    # and not on the patch's code. ``None`` when any run cannot be read: its
+    # lines do not add up, or they disagree with its exit code (1 and nothing
+    # failed, or something failed under any other code; an interrupted run is
+    # refused by its lines).
+    def failing(runs):
+        sets = []
+        for out, ids, code in runs:
+            found = failing_ids(out, ids) if ids is not None else None
+            if found is None or bool(found) != (code == PYTEST_TESTS_FAILED):
+                return None
+            sets.append(found)
+        return sets
+
+    patch_sets, baseline_sets = failing(on_patch), failing(on_baseline)
+    if patch_sets is None or baseline_sets is None:
+        return None
+    red = frozenset().union(*patch_sets)
+    always = frozenset.intersection(*baseline_sets)
+    ever = frozenset().union(*baseline_sets)
+    return {
+        "new": sorted(red - ever),
+        "flaky": sorted(red & (ever - always)),
+        "fixed": sorted(always - red),
+        "failing_on_patch": sorted(red),
+        "failing_on_baseline": sorted(always),
+    }
+
+
+def _compare_red_suites(attempt, base_full, ids_on_baseline, *, patch_ids, again, baseline_again):
+    """A suite red on both sides, read test by test: (compared, the attempt judged, what is unsettled)."""
+    # ``attempt`` is what ``_patch_suite`` returns: the patch's run, the
+    # oracle's exit code, the output and the collected ids of the baseline's
+    # tests on the patch's code, and the run of the patch's own tests when that
+    # is another one. ``again`` runs it once more with nothing beside it, and
+    # is None when nothing was beside it. (None, _, None): it cannot be read.
+    def runs(tried):
+        whole, oracle_code, output, ids, own = tried
+        if own is None:
+            return [(output, ids, whole.exit_code)]
+        return [(output, ids, oracle_code), (own.stdout, patch_ids(), own.exit_code)]
+
+    on_baseline = [(base_full.stdout, ids_on_baseline, base_full.exit_code)]
+    compared = _suite_failures(runs(attempt), on_baseline)
+    if compared is None:
+        return None, attempt, None
+    if compared["new"]:
+        if again is None:
+            return compared, attempt, None
+        # It ran alongside the mutants: a test that failed under that load may
+        # be a limit. Again, alone; new failures that do not come back are not
+        # a pass either.
+        first_new = compared["new"]
+        attempt = again()
+        compared = _suite_failures(runs(attempt), on_baseline)
+        if compared is not None and compared["new"]:
+            return compared, attempt, None
+        return None, attempt, (
+            f"the full suite already fails on the baseline; on the patch's code "
+            f"{len(first_new)} of the tests that pass there failed while it "
+            f"ran alongside the mutants ({', '.join(first_new[:5])}) and not "
+            "when run again alone: a time limit under load, or a flaky test; "
+            "re-run with --serial-sides"
+        )
+    # Nothing new against one baseline run: a second, so a test counts as
+    # failing there only if it failed in both. One that failed once is flaky,
+    # and no proof either way.
+    second = baseline_again()
+    compared = _suite_failures(runs(attempt), [*on_baseline, (second.stdout, ids_on_baseline, second.exit_code)])
+    flaky = (compared or {}).get("flaky")
+    if not flaky:
+        return compared, attempt, None
+    return compared, attempt, (
+        f"the full suite already fails on the baseline, and {len(flaky)} test(s) that fail "
+        f"on the patch's code failed in only one of two baseline runs ({', '.join(flaky[:5])}): "
+        "flaky, so nothing shows whether the patch broke them"
+    )
+
+
+def _skips_more(on_patch: str, on_baseline: str, patch_sites, baseline_sites) -> Optional[str]:
+    """What to say when the baseline's tests skip more on the patch's code; None when they do not."""
+    more = skipped_more(patch_sites, baseline_sites) if None not in (patch_sites, baseline_sites) else []
+    skipped, before = _skipped(on_patch), _skipped(on_baseline)
+    # Places that add up to both counts: more skipped means more at some
+    # place, so the counts alone only decide when a side's places are unread.
+    if not more and skipped <= before:
+        return None
+    return (
+        "the full suite already fails on the baseline and nothing new fails on the patch's "
+        f"code, but the baseline's tests skip {skipped} there and {before} on the baseline"
+        + "".join(f", more at {place}" for place in more[:5])
+        + ": a test outside the claims stopped running, so nothing shows the patch kept what it checked"
+    )
+
+
+def _probed_coverage(mutation, strength_unverified: bool) -> Tuple[bool, bool, Mapping]:
+    """Whether to count coverage again by the probes, whether they ran, and the rows they saw."""
+    # With no neutral copy run, a line is covered by nothing -- unless the
+    # strength is already unmeasured, which keeps its own reason.
+    rows = (mutation.get("canary") or {}).get("witnessed")
+    ran = rows is not None
+    return ran or not strength_unverified, ran, rows or {}
+
+
 def _main(argv: Optional[Sequence[str]] = None) -> int:
     # What runs in the background (the full suite) and where: always waited
     # for and removed before returning, an exception halfway included.
@@ -1379,6 +1596,8 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
         suite_unsettled: Optional[str] = None
         suite_skips: Optional[str] = None
         suite_gone: Optional[str] = None
+        # A suite red on both sides, compared test by test (4.1.0).
+        suite_compared: Optional[Dict[str, List[str]]] = None
 
         # The suite runs under its own limits (AG-033): the per-test ones killed
         # it on both sides (time) or made pytest die with MemoryError (address
@@ -1401,11 +1620,17 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                     **run_options,
                     **full_limits,
                 )
+            # The failures and errors too, compared test by test (4.1.0).
+            # ``--maxfail=0`` comes after the project's options and undoes its
+            # ``-x``: a suite that stopped at a failure the baseline already
+            # had never ran the test the patch broke. Written here, not as a
+            # constant another module imports: deleting that broke the import,
+            # and no test could run against it.
             return run_test(
                 directory,
                 args.full_suite_path,
                 "",
-                pytest_args=SKIP_REPORT_ARGS,
+                pytest_args=("-rsxfE", "--maxfail=0"),
                 require_network_isolation=args.require_network_isolation,
                 **run_options,
                 **full_limits,
@@ -1448,20 +1673,23 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
         # code, which the skips are read from, and the fourth the ids it
         # collected there: the oracle run when the patch touched the tests,
         # the patch's own run when it did not. Either way the same tests the
-        # baseline runs, so the two compare.
+        # baseline runs, so the two compare. The fifth is the run of the
+        # patch's own tests when that is another run, for a suite red on both
+        # sides compared test by test (4.1.0): a test the patch added fails
+        # there too.
         def _patch_suite(
             patch_dir: Path, oracle_tree: Optional[Path]
-        ) -> Tuple[SandboxResult, Optional[int], str, Optional[FrozenSet[str]]]:
+        ) -> Tuple[SandboxResult, Optional[int], str, Optional[FrozenSet[str]], Optional[SandboxResult]]:
             if oracle_tree is None:
                 alone = _full_run(patch_dir)
-                return alone, None, alone.stdout, _collected(patch_dir)
+                return alone, None, alone.stdout, _collected(patch_dir), None
             patch_run, oracle_run = gate.pair(
                 lambda: _full_run(patch_dir), lambda: _full_run(oracle_tree)
             )
             ids = _collected(oracle_tree)
             if patch_run.exit_code == PYTEST_OK and oracle_run.exit_code != PYTEST_OK:
-                return oracle_run, oracle_run.exit_code, oracle_run.stdout, ids
-            return patch_run, oracle_run.exit_code, oracle_run.stdout, ids
+                return oracle_run, oracle_run.exit_code, oracle_run.stdout, ids, patch_run
+            return patch_run, oracle_run.exit_code, oracle_run.stdout, ids, patch_run
 
         if full_suite_ran and not args.serial_sides:
             suite_scratch = tempfile.TemporaryDirectory(prefix="adversary-suite-")
@@ -1525,6 +1753,55 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
             )
             for claim in claims
         ]
+        # A claim a time or CPU limit stopped while other runs shared the
+        # machine -- the other side, or the full suite beside the claims --
+        # runs once more, alone (4.1.0, pylint-6903: the same work costs more
+        # CPU time under load). Both attempts are recorded; stopped by a limit
+        # again, it stays unverified. Once, never in a loop.
+        # (--serial-sides runs neither the sides nor the suite beside the claims.)
+        retry = [i for i, v in enumerate(verdicts) if _stopped_by_a_limit(v)] if not args.serial_sides else []
+        if retry:
+            if suite_future is not None:
+                with contextlib.suppress(Exception):  # raised again where it is read
+                    suite_future.result()
+            alone = Gate(criteria, AggressionLevel(args.aggression), args.max_rounds,
+                         config=dataclasses.replace(config, serial_sides=True), evidence_log=log)
+            reruns = []
+            for i in retry:
+                first = verdicts[i]
+                again = alone.verify_claim(
+                    first.claim, claim_trees["baseline"], claim_trees["patch"],
+                    changed_paths=sorted({*args.changed_path, *(diff_paths or [])}),
+                    require_network_isolation=args.require_network_isolation,
+                    run_kwargs={"command": args.test_command, **run_options},
+                    file_limits={
+                        "timeout_seconds": args.full_suite_timeout,
+                        "cpu_seconds": args.full_suite_cpu_seconds,
+                        "mem_bytes": args.full_suite_memory,
+                    },
+                    scans=scans,
+                    **limits,
+                )
+                # The patch side stopped under load and passed alone: the
+                # second run is a diagnosis, not a second chance. The first
+                # stop stands; the operator decides on --serial-sides or a
+                # higher limit, which the policy records. A baseline side that
+                # stopped gives the patch no chance it did not have.
+                patch_stopped = bool(_LIMIT_CODES & set(_limit_codes(first)["patch"]))
+                if patch_stopped and again.outcome is not Outcome.REFUTED:
+                    first.reason += (
+                        f". The patch side was stopped at a time or CPU limit while other runs "
+                        f"shared the machine; run again alone, the claim was "
+                        f"{again.outcome.value}: the result depends on the load, so it is not a "
+                        "pass. Rerun with --serial-sides or a higher limit"
+                    )
+                else:
+                    verdicts[i] = again
+                reruns.append({"test": f"{first.claim.test_path}::{first.claim.test_id}",
+                               "first": _limit_codes(first), "alone": _limit_codes(again),
+                               "outcome_alone": again.outcome.value,
+                               "kept": "first" if verdicts[i] is first else "alone"})
+            execution["claims_rerun_alone"] = reruns
         all_verified = bool(verdicts) and all(v.outcome is Outcome.VERIFIED for v in verdicts)
         # The evidence log can sit inside a tree (the Action's default,
         # ``evidence.jsonl``, is in the workspace it judges as the patch), and
@@ -1623,6 +1900,7 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                 run_kwargs=run_options,
                 census_min=max(0, args.census_min_mutants),
                 mutate_constants=args.mutate_constants,
+                diff_rows=_diff_rows(args),
                 alongside=suite_future,
                 parallel=execution["mutation_workers"],
                 **limits,
@@ -1699,7 +1977,7 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
             # pass is the *baseline's*, run against the patch's code. The
             # patch's own copy alone would let a bent test vouch for itself
             # outside the claims, where no claim was looking.
-            def _patch_suite_alone() -> Tuple[SandboxResult, Optional[int], str, Optional[FrozenSet[str]]]:
+            def _patch_suite_alone() -> Tuple[SandboxResult, Optional[int], str, Optional[FrozenSet[str]], Optional[SandboxResult]]:
                 if suite_oracle_files:
                     with tempfile.TemporaryDirectory(prefix="adversary-oracle-") as scratch:
                         tree = suite_oracle_tree(Path(args.baseline), Path(args.patch), Path(scratch))
@@ -1707,9 +1985,9 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                 return _patch_suite(Path(args.patch), None)
 
             if suite_future is not None:
-                patch_full, oracle_full_code, skip_output, ids_on_patch = suite_future.result()
+                patch_full, oracle_full_code, skip_output, ids_on_patch, own_run = suite_future.result()
             else:
-                patch_full, oracle_full_code, skip_output, ids_on_patch = _patch_suite_alone()
+                patch_full, oracle_full_code, skip_output, ids_on_patch, own_run = _patch_suite_alone()
             skipped_on_patch = _skipped(skip_output)
             # A test the suite no longer collects is neither run nor skipped:
             # defined under ``if hasattr(calc, "scale"):``, or drawn from a
@@ -1786,7 +2064,7 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                 # failing is a regression; passing now is a suite that failed
                 # once, slow or flaky, which is not a pass either.
                 if suite_future is not None and base_full.exit_code == PYTEST_OK:
-                    again, again_oracle, _, _ = _patch_suite_alone()
+                    again, again_oracle, _, _, _ = _patch_suite_alone()
                     execution["full_suite_rerun_alone"] = again.exit_code
                     if again.exit_code == PYTEST_OK:
                         full_codes = None
@@ -1798,8 +2076,72 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                         )
                     else:
                         full_codes = (base_full.exit_code, again.exit_code)
+                # Red on both sides (4.1.0): which tests, not only the exit
+                # codes. It was INCONCLUSIVE whatever the patch did, and a
+                # project whose suite always has a failing test never got an
+                # answer from it. A test that passes on the baseline and fails
+                # on the patch's code is a regression, as when the whole suite
+                # passed there; one the baseline fails too says nothing. Only
+                # when pytest ran the suite here, both sides finished it, and
+                # every line of the short summary names a collected test.
+                if full_codes == (PYTEST_TESTS_FAILED, PYTEST_TESTS_FAILED) and not full_command:
+
+                    def _again_alone() -> tuple:
+                        attempt = _patch_suite_alone()
+                        execution["full_suite_rerun_alone"] = attempt[0].exit_code
+                        return attempt
+
+                    own_ids: List[Optional[FrozenSet[str]]] = []
+
+                    def _own_ids() -> Optional[FrozenSet[str]]:
+                        # The patch's own tests, kept: the reason says when
+                        # the list could not be read.
+                        found = _collected(Path(args.patch))
+                        own_ids.append(found)
+                        return found
+
+                    suite_compared, judged_attempt, suite_unsettled = _compare_red_suites(
+                        (patch_full, oracle_full_code, skip_output, ids_on_patch, own_run),
+                        base_full, ids_on_baseline,
+                        patch_ids=_own_ids,
+                        again=None if suite_future is None else _again_alone,
+                        baseline_again=lambda: _full_run(Path(args.baseline)),
+                    )
+                    _, oracle_full_code, skip_output, _, _ = judged_attempt
+                    if suite_compared is not None:
+                        execution["full_suite_compared"] = {
+                            "failing_on_baseline": len(suite_compared["failing_on_baseline"]),
+                            "failing_on_patch": len(suite_compared["failing_on_patch"]),
+                            "new": suite_compared["new"][:20],
+                            "flaky": suite_compared["flaky"][:20],
+                            "fixed": suite_compared["fixed"][:20],
+                        }
+                        # As for a suite that passes on the patch: a test that
+                        # skips itself there stopped running.
+                        suite_skips = _skips_more(skip_output, base_full.stdout,
+                                                  _sites(skip_output), _sites(base_full.stdout))
+                    elif suite_unsettled:
+                        full_codes = None
+                    else:
+                        # Said, so the reason does not send the user to another
+                        # path when the tests could not be named at all.
+                        execution["full_suite_not_compared"] = (
+                            "pytest's list of the tests could not be read: no count line "
+                            "(pytest before 6.2 prints none under --collect-only), a "
+                            "collection error, or ids that do not add up to it"
+                            if None in (ids_on_baseline, judged_attempt[3], *own_ids) else
+                            "a run's failures could not be read test by test: it stopped "
+                            "before the end, or a failure names no test pytest collected")
         mutation_seconds = time.monotonic() - started
 
+        # 4.1.0: a changed line is covered when coverage.py says it ran *and*
+        # the gate's own probe saw it run while the claims ran on the neutral
+        # copy. The report is written from inside the run it describes.
+        recount, by_probe, rows = _probed_coverage(mutation_detail, strength_unverified)
+        if coverage_source == "computed" and recount:
+            args.witnessed = rows
+            coverage_ratio, coverage_source, coverage_detail = _resolve_coverage(args)
+            coverage_detail["witnessed_by_probe"] = by_probe
         decision = gate.decide(
             verdicts,
             args.rounds_used,
@@ -1807,7 +2149,18 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
             suite_strength=strength_judged,
             full_suite_exit_codes=full_codes,
             suite_strength_unverified=strength_unverified,
+            full_suite_new_failures=None if suite_compared is None else suite_compared["new"],
         )
+        # A change whose only gap is its size meets every check below as a
+        # MERGE does (4.1.0): the review a person signs says the rest held, and
+        # it was asked for with a test skipped or a configuration file changed
+        # beside it, unnamed. It is never a MERGE: see the end of the checks.
+        small_change = _small_change_review(
+            decision, verdicts, full_codes, args, coverage_ratio=coverage_ratio,
+            mutation=mutation_detail, fix_proven=_summary(verdicts, mutation_detail)["fix_proven"],
+            unjudged=False, suite_compared=suite_compared)
+        if small_change:
+            decision = Decision.MERGE
         # Decision 2 (3.0.9): tests that ran a changed line and were cut by
         # --max-claims are judged by nothing when the full suite is off, and
         # the claims that were kept could MERGE without them.
@@ -1942,6 +2295,22 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
             unjudged_flags = []
             unjudged_reason = suite_gone
 
+        # 4.1.0: a module the patch added under a test path that only a
+        # computed name reaches, from a source module the patch changed. It
+        # can run as product and was judged as an added test file: nothing.
+        if decision is Decision.MERGE and (loaded_only := added_tests_only_a_loader_reaches(
+                Path(args.baseline), Path(args.patch))):
+            execution["added_tests_only_a_loader_reaches"] = loaded_only[:20]
+            decision = Decision.INCONCLUSIVE
+            unjudged_action = "human_review_test_edit"
+            unjudged_flags = []
+            unjudged_reason = (
+                f"the patch added {', '.join(loaded_only[:5])} under a test path: it defines no "
+                "test and nothing imports it by name, while a source module the patch changed "
+                "loads modules by a name built at run time, so it can run as product and "
+                "nothing judged it; a person reviews it"
+            )
+
         if decision is Decision.MERGE and claims_rewrote:
             decision = Decision.INCONCLUSIVE
             unjudged_action = "see_reason"
@@ -1971,6 +2340,25 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                 "later, where no test measured them; a person reviews them"
             )
 
+        # 4.1.0: a configuration or data file the ratio counts and no test can
+        # be shown to read. It is not executed as Python, so it never has a
+        # covered line; a minority of them was diluted by the floor, and a
+        # wrong value in one merged beside well-tested code. A person reviews
+        # it, until something can witness that a test read the file.
+        # After the files that act outside the tests, whose reason names more.
+        if decision is Decision.MERGE and (unmeasured := sorted(
+                name for name in {*_uncovered(args), *_emptied(args)} if not name.endswith(".py"))):
+            execution["unmeasured_changed_files"] = unmeasured[:20]
+            decision = Decision.INCONCLUSIVE
+            unjudged_action = "see_reason"
+            unjudged_flags = []
+            unjudged_reason = (
+                f"{', '.join(unmeasured[:5])} changed and no test can be shown to read it: "
+                "configuration or data is not executed as Python, so diff coverage has no line "
+                "of it to measure, and a change there can alter behaviour unmeasured; a person "
+                "reviews it"
+            )
+
         # The same when the patch also changes source (4.0.0): the mutants
         # break the source, never the tests the patch rewrote, so what those
         # copies check was still not measured. Last, so a reason above that
@@ -1988,6 +2376,10 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                 "copies check was not measured; a person reviews the test change (a new test in a "
                 "file of its own needs no such review)"
             )
+        if small_change and decision is Decision.MERGE:
+            decision = Decision.INCONCLUSIVE
+        elif small_change:
+            small_change = None
 
         policy = _policy(args)
         policy_sha256 = hashlib.sha256(
@@ -2033,9 +2425,11 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
             decision, verdicts, decisive, full_codes, args,
             coverage_ratio=coverage_ratio, strength_judged=strength_judged,
             strength_unverified=strength_unverified, mutation=mutation_detail,
+            suite_compared=suite_compared, not_compared=execution.get("full_suite_not_compared"),
         )
         steps = _next_steps(decision, verdicts, full_codes, args,
-                            coverage_ratio=coverage_ratio, mutation=mutation_detail)
+                            coverage_ratio=coverage_ratio, mutation=mutation_detail,
+                            suite_compared=suite_compared)
         if not steps and decision is Decision.INCONCLUSIVE and not unjudged_reason:
             # Nothing else to name: the answer's own reason, said once.
             steps = [{"action": "see_reason", "why": reason}]
@@ -2050,10 +2444,7 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
             "claims_total": summary["claims_total"],
             "claims_fixed": summary["claims_fixed"],
             "fix_proven": summary["fix_proven"],
-            "human_review": _small_change_review(
-                decision, verdicts, full_codes, args, coverage_ratio=coverage_ratio,
-                mutation=mutation_detail, fix_proven=summary["fix_proven"],
-                unjudged=bool(unjudged_reason)),
+            "human_review": small_change,
             "claims": [_verdict_record(v) for v in verdicts],
             # None means "not measured", never "perfect".
             "suite_strength": strength,
@@ -2061,6 +2452,7 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
             "suite_strength_floor": args.suite_strength_floor,
             "suite_strength_lower": strength_judged,
             "suite_strength_confidence": args.strength_confidence,
+            "suite_strength_shortfall": _strength_shortfall(mutation_detail, strength_judged, args),
             "mutation": mutation_detail,
             "diff_coverage_ratio": coverage_ratio,
             "diff_coverage_source": coverage_source,

@@ -1,12 +1,12 @@
 {
- "title": "AdversaryGate v2.8.0 — demonstração ao vivo",
+ "title": "AdversaryGate v4.1.0 — demonstração ao vivo",
  "lines": [
   {
-   "t": "\u001b[1mAdversaryGate v2.8.0 — demonstração ao vivo\u001b[0m",
+   "t": "\u001b[1mAdversaryGate v4.1.0 — demonstração ao vivo\u001b[0m",
    "s": "\u001b[1m"
   },
   {
-   "t": "repositório: adversary-gate",
+   "t": "repositório: ag-310",
    "s": "\u001b[90m"
   },
   {
@@ -42,11 +42,11 @@
    "s": "\u001b[90m"
   },
   {
-   "t": "      --baseline /tmp/ag-demo-nj0zbq6c/baseline",
+   "t": "      --baseline /tmp/ag-demo-qbutfhxm/baseline",
    "s": "\u001b[90m"
   },
   {
-   "t": "      --patch /tmp/ag-demo-nj0zbq6c/patch_broken",
+   "t": "      --patch /tmp/ag-demo-qbutfhxm/patch_broken",
    "s": "\u001b[90m"
   },
   {
@@ -86,7 +86,7 @@
    "s": "\u001b[37m"
   },
   {
-   "t": "    força suíte : 0.0   (limite inferior 0.0, medida=True)",
+   "t": "    força suíte : None   (limite inferior None, medida=True)",
    "s": "\u001b[37m"
   },
   {
@@ -94,7 +94,7 @@
    "s": "\u001b[37m"
   },
   {
-   "t": "    tempo       : 6.4s",
+   "t": "    tempo       : 5.9s",
    "s": "\u001b[90m"
   },
   {
@@ -118,11 +118,11 @@
    "s": "\u001b[90m"
   },
   {
-   "t": "      --baseline /tmp/ag-demo-nj0zbq6c/baseline",
+   "t": "      --baseline /tmp/ag-demo-qbutfhxm/baseline",
    "s": "\u001b[90m"
   },
   {
-   "t": "      --patch /tmp/ag-demo-nj0zbq6c/patch_clean",
+   "t": "      --patch /tmp/ag-demo-qbutfhxm/patch_clean",
    "s": "\u001b[90m"
   },
   {
@@ -162,7 +162,7 @@
    "s": "\u001b[37m"
   },
   {
-   "t": "    tempo       : 8.7s",
+   "t": "    tempo       : 7.5s",
    "s": "\u001b[90m"
   },
   {
@@ -186,11 +186,11 @@
    "s": "\u001b[90m"
   },
   {
-   "t": "      --baseline /tmp/ag-demo-nj0zbq6c/baseline",
+   "t": "      --baseline /tmp/ag-demo-qbutfhxm/baseline",
    "s": "\u001b[90m"
   },
   {
-   "t": "      --patch /tmp/ag-demo-nj0zbq6c/patch_clean",
+   "t": "      --patch /tmp/ag-demo-qbutfhxm/patch_clean",
    "s": "\u001b[90m"
   },
   {
@@ -202,11 +202,11 @@
    "s": "\u001b[90m"
   },
   {
-   "t": "      --diff /tmp/ag-demo-nj0zbq6c/change.diff",
+   "t": "      --diff /tmp/ag-demo-qbutfhxm/change.diff",
    "s": "\u001b[90m"
   },
   {
-   "t": "      --coverage-json /tmp/ag-demo-nj0zbq6c/coverage.json",
+   "t": "      --coverage-json /tmp/ag-demo-qbutfhxm/coverage.json",
    "s": "\u001b[90m"
   },
   {
@@ -238,7 +238,7 @@
    "s": "\u001b[37m"
   },
   {
-   "t": "    tempo       : 9.0s",
+   "t": "    tempo       : 7.6s",
    "s": "\u001b[90m"
   },
   {

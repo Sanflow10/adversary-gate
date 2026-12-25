@@ -26,7 +26,7 @@ from __future__ import annotations
 import re
 from typing import AbstractSet, Dict, FrozenSet, List, Mapping, Optional
 
-from adversary_gate.sandbox.runner import without_colour
+from adversary_gate.sandbox.runner import summary_lines, without_colour
 
 #: ``pytest --collect-only``'s count line: ``5 tests collected in 0.01s``,
 #: ``4/5 tests collected (1 deselected) in 0.01s``, ``no tests collected ...``.
@@ -39,6 +39,15 @@ COLLECT_ARGS = ("--collect-only",)
 #: two the count of skips adds up. ``-r`` takes the last value given, so a
 #: project's own ``-ra`` is replaced, in a run whose output only the gate reads.
 SKIP_REPORT_ARGS = ("-rsx",)
+
+#: ``FAILED tests/test_a.py::test_x - message`` and ``ERROR ...``, one line per
+#: test. The message is cut to the terminal's width; an id too long for it
+#: prints with no message.
+_RESULT_LINE = re.compile(r"^(?P<kind>FAILED|ERROR) (?P<rest>.+)$")
+#: Where those lines start. Above it, a failing test's captured log has lines
+#: of its own that begin with ``ERROR`` (``ERROR    app:calc.py:3 ...``).
+_SUMMARY_HEADER = re.compile(r"^=+ short test summary info =+$")
+_OUTCOME = re.compile(r"(\d+) (passed|failed|skipped|xfailed|xpassed|errors?)\b")
 
 #: ``SKIPPED [2] tests/test_a.py:6: reason``: pytest folds the skips by place
 #: and reason. A module skipped at import can come without the line.
@@ -60,6 +69,46 @@ def collected_ids(stdout: str) -> Optional[FrozenSet[str]]:
     expected = int(_COLLECTED.match(counts[0]).group("count") or 0)
     ids = [line for line in lines if "::" in line and not line[:1].isspace()]
     if len(ids) != expected or len(set(ids)) != len(ids):
+        return None
+    return frozenset(ids)
+
+
+def failing_ids(stdout: str, collected: AbstractSet[str]) -> Optional[FrozenSet[str]]:
+    """The tests a whole suite run names as failed or in error, or ``None``."""
+    # Each line is matched to an id of ``collected``, what pytest collected in
+    # the same tree: an id can hold " - " itself, so the line is not cut at the
+    # first one. ``None`` when a line names no collected test (a module that
+    # failed to import), when the lines are not as many as the count line
+    # says, or when the run did not reach every collected test: one that
+    # stopped early compares as "nothing new failed" without having looked.
+    lines = [without_colour(raw).strip() for raw in stdout.splitlines()]
+    starts = [index + 1 for index, line in enumerate(lines) if _SUMMARY_HEADER.match(line)]
+    # pytest names what ended a run on a line of ``!``, whatever the reason:
+    # ``stopping after 1 failures``, ``pytest.exit``, a plugin's own words. The
+    # totals alone miss it: a test that fails and then errors in its teardown
+    # counts twice, and made up for one that never ran.
+    if any(line.startswith("!") for line in lines[max(starts, default=0):]):
+        return None
+    counts = summary_lines(stdout)
+    if not counts:
+        return None
+    # pytest prints its own count line last; a test can only print earlier.
+    # ``1 error`` or ``2 errors``; the other outcomes have no plural.
+    totals = {outcome.rstrip("s"): int(number) for number, outcome in _OUTCOME.findall(counts[-1])}
+    if sum(totals.values()) < len(collected):
+        return None
+    seen = {"FAILED": 0, "ERROR": 0}
+    ids = set()
+    # A line that names no collected test is left out of ``seen``, so the
+    # count line disagrees and the run is not read.
+    for line in lines[max(starts, default=len(lines)):]:
+        result = _RESULT_LINE.match(line)
+        rest = result.group("rest") if result else ""
+        named = [test for test in collected if rest == test or rest.startswith(test + " - ")]
+        if named:
+            seen[result.group("kind")] += 1
+            ids.add(max(named, key=len))
+    if seen["FAILED"] != totals.get("failed", 0) or seen["ERROR"] != totals.get("error", 0):
         return None
     return frozenset(ids)
 

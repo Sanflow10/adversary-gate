@@ -23,12 +23,13 @@ Concretely, the report-worthy class includes:
 
 ## Supported versions
 
-Only the newest release gets fixes. 3.0.20, the last 3.x release, where the
-floating `v3` tag moves, has the 4.0.1 fixes to the answers but the 3.0.18
+Only the newest release gets fixes. 3.0.21, the last 3.x release, where the
+floating `v3` tag moves, has the 4.1.0 security fixes to the answers but the 3.0.18
 defaults: with `--sandbox auto` the tests run with no sandbox where bubblewrap
 cannot run, and the MCP server lets the agent name the baseline unless the
-operator pins one. 3.0.19 and earlier have the wrong `MERGE` the CHANGELOG
-lists under 4.0.1; 3.0.18 and earlier also have the ones under 4.0.0.
+operator pins one. 4.0.1, 3.0.20 and earlier have the wrong `MERGE`s
+the CHANGELOG lists under 4.1.0; 4.0.0, 3.0.19 and earlier also have the one
+under 4.0.1, and 3.0.18 and earlier the ones under 4.0.0.
 
 ## Scope
 
@@ -82,23 +83,52 @@ them produces a `MERGE` it should not:
   normalises the code's structure before comparing it can tell a mutant from
   the patch without running either. Mutation testing assumes the claims test
   behaviour; the copy narrows how far a claim that does not can go.
+- **A claim can special-case the patch's own output.** A test that returns
+  early when it sees the value the patched code gives
+  (`if total(20, 3) == 115: return`) passes on the patch and on the baseline
+  and fails on every mutant, since each gives another value: the score reads
+  as a strong test. Printing a pytest summary line and ending the process is
+  the same thing in more steps. No runner can tell a test from one that only
+  looks like it; review new tests that branch on the value they assert.
 - **Only pytest and `--test-command` are executed.** There is no mutation
   adapter yet, so non-Python stacks cannot reach `MERGE` at all — that is a
   missing feature, not a bypass.
+- **`--diff` and `--coverage-json` are the operator's.** The gate parses them
+  and records their SHA-256; the coverage report is written from inside the
+  run it describes. From 4.1.0 a changed Python line counts as covered only if
+  the gate's own probe, in the neutral copy, also saw it run while the claims
+  ran, so the report alone covers nothing. The probe shows that a line ran
+  during the claims, not that they check its result: a claim that runs the
+  line and decides by reading the code is the case of the claim that
+  recognises the measurement, above.
 - **A product module disguised under a test path is caught by its imports.**
   From `3.0.6`, a Python module that wears a test's name (`test_*`/`*_test.py`,
   or a `tests` directory) but that the code under test imports is judged as
   source, not reverted to the baseline as a test (before `3.0.6` it was not, a
   fail-open an audit raised). The detection reads imports from the AST, and a
-  name written out as a string in `importlib.import_module` or `__import__` is
-  read too: a module reached only through a name built at run time, or an
-  import path the resolver does not match, is not caught. Declare a real test
-  helper with `--test-support`; do not place product code under a test path.
+  name or a path written out as a string in a call to a loader
+  (`importlib.import_module`, `__import__`, `runpy.run_path`,
+  `spec_from_file_location` and the like) is read too: a module reached only through a name built at run time, or an
+  import path the resolver does not match, is not caught. A test package the
+  product reaches as a whole (`import tests`, `from pkg import tests`,
+  `pkg.tests` from `import pkg`) makes every module in it source. Importing a
+  package that is not a test package does not (4.1.0): `import pkg` reaches
+  `pkg/tests` only where something names it, and a name built at run time from
+  `pkg` alone is the case above. Declare a real test helper with
+  `--test-support`; do not place product code under a test path.
 - **A document can hold code.** A changed document counts as code when a
   changed module names something that runs text (`exec`, `subprocess.run`, a
   loader). A module that builds that name at run time, or runs the text through
   a library the gate does not know, is not caught. Look twice at a patch whose
   code opens a document the same patch changed.
+- **Removing a whole definition is not judged.** The gate asks whether the
+  tests notice a removed statement. A function, class or method removed as a
+  whole (other than a `__double_underscore__` one) is read as cleanup, even
+  when a framework would have called it by itself. Have a person read every
+  definition a patch deletes.
+- **What a copy leaves behind is not judged.** Code copied to a new file is
+  judged as new code: the gate does not compare it with the file it came from.
+  Read a moved or copied module against its original.
 - **The evidence log is not tamper-evident.** `evidence.jsonl` is plain JSON
   lines, rotated at 20 MiB with the oldest file dropped; whoever can write it
   can edit it, and nothing in it shows that. Each decision record carries

@@ -10,7 +10,7 @@
 
 A fail-closed verification gate for patches written by AI coding agents. It runs your tests on the baseline and on the patch, mutation-tests only the lines the patch wrote, and answers `MERGE`, `BLOCK` or `INCONCLUSIVE` — where **uncertainty is a first-class result** instead of a silent approval. CLI, GitHub Action and MCP server.
 
-**What it is, and what it is not.** It measures a patch against a baseline and will not answer MERGE without evidence: whatever it could not measure comes back INCONCLUSIVE, and every number in the answer can be re-derived from the artefacts it records. It trusts what the operator sets (the baseline, the policy, the interpreter) and nothing the patch sets. It is not a security sandbox: bubblewrap contains careless tests, not hostile ones ([execution boundary](docs/EXECUTION_BOUNDARY.md)). And it is no more independent than the place it runs: an agent that can write the gate's interpreter, its policy, the MCP client's configuration or the repository's `.git`, or push to the branch the baseline names, can change the answer. Over MCP the answer goes back to the agent, which may report it wrongly or not ask at all: only a required check it cannot skip enforces anything. Run the gate where the agent cannot reach it, such as a CI runner, another user or a container, and protect the base branch (see [Rolling it out](#rolling-it-out)).
+**What it is, and what it is not.** It measures a patch against a baseline and will not answer MERGE without evidence: whatever it could not measure comes back INCONCLUSIVE, and every number in the answer can be re-derived from the artefacts it records. It trusts what the operator sets (the baseline, the policy, the interpreter, and the diff and coverage report given with `--diff` and `--coverage-json`) and nothing the patch sets. The Action's `base-sha` mode and the MCP server make those two files themselves; whoever runs the CLI with their own vouches for them. Either way, from 4.1.0 a changed line counts as covered only if the gate's own probe also saw it run while the claims ran. It is not a security sandbox: bubblewrap contains careless tests, not hostile ones ([execution boundary](docs/EXECUTION_BOUNDARY.md)). And it is no more independent than the place it runs: an agent that can write the gate's interpreter, its policy, the MCP client's configuration or the repository's `.git`, or push to the branch the baseline names, can change the answer. Over MCP the answer goes back to the agent, which may report it wrongly or not ask at all: only a required check it cannot skip enforces anything. Run the gate where the agent cannot reach it, such as a CI runner, another user or a container, and protect the base branch (see [Rolling it out](#rolling-it-out)).
 
 **Python only, for now.** It measures Python/pytest repositories; on other stacks it runs your suite via `--test-command` but answers `INCONCLUSIVE`, never `MERGE` — see [Language support](docs/LANGUAGE_SUPPORT.md).
 
@@ -326,6 +326,11 @@ Action stopped before the gate ran. Let `2` pass only where you know the gate
 cannot measure the change, for example with `paths:` on a separate workflow;
 everywhere else, leave the default.
 
+Expect `INCONCLUSIVE` on honest pull requests that change a configuration or
+data file, or remove code no test depends on (4.1.0): the gate cannot show a
+test checked those, so a person reviews them. See the
+[decision matrix](docs/HOW_IT_DECIDES.md#patch-decision-matrix).
+
 **It runs your tests on your Python.** The gate itself lives in a private venv
 on its own 3.12, and your job's `python` is the same before and after the step.
 The tests run on the first `python`/`python3` on `PATH` that can import pytest —
@@ -334,9 +339,9 @@ the one your `setup-python` step put there — or on the interpreter you name wi
 `timeout`, `cpu-seconds`, `memory`, `pass-env` and `env` are the CLI flags
 above.
 
-> **Which ref?** `v4.0.1` is the newest release, and the Release workflow that
+> **Which ref?** `v4.1.0` is the newest release, and the Release workflow that
 > publishes it also moves the floating `v4` tag, which follows every 4.x
-> release. `@v3` moves to 3.0.20, the last 3.x release: the fixes to the
+> release. `@v3` moves to 3.0.21, the last 3.x release: the security fixes to the
 > answers, with the old defaults (`sandbox: auto`, the MCP baseline pin
 > optional), and no fixes after that. Moving from `@v3` to `@v4` needs bubblewrap on the runner, or
 > `sandbox: none`; GitHub's hosted Ubuntu runners have it. The
@@ -404,13 +409,13 @@ pip install adversary-gate
 ```
 
 PyPI gets each release from a signed tag through Trusted Publishing, and every
-file carries a PyPI provenance attestation. Versions before 4.0.1 are
+file carries a PyPI provenance attestation. Versions before 4.1.0 are
 unsupported: each lacks fail-open fixes (a patch reaching `MERGE` it should
-not) that came after it. The exception is 3.0.20, the last 3.x release, which
+not) that came after it. The exception is 3.0.21, the last 3.x release, which
 has them with the 3.x defaults and gets no fixes after it. To pin the version:
 
 ```bash
-pip install adversary-gate==4.0.1
+pip install adversary-gate==4.1.0
 ```
 
 The same build is attached to the GitHub Release, at a plain public URL — no
@@ -418,7 +423,7 @@ PyPI, no GitHub login:
 
 ```bash
 # The tag carries the "v", the filename does not.
-pip install https://github.com/Sanflow10/adversary-gate/releases/download/v4.0.1/adversary_gate-4.0.1-py3-none-any.whl
+pip install https://github.com/Sanflow10/adversary-gate/releases/download/v4.1.0/adversary_gate-4.1.0-py3-none-any.whl
 ```
 
 Or follow `main` instead of a release:

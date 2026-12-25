@@ -349,11 +349,17 @@ class TestMutantsInParallel(unittest.TestCase):
         seen = {}
 
         def fake_run(directory, *_a, **_k):
-            if not seen:
-                seen["reference"] = 1
+            if seen.get("reference") != 1:
                 if reference_seconds:
                     import time as _t
                     _t.sleep(reference_seconds)
+                # As the kernel would: a reference over its CPU limit is
+                # stopped there (the first try runs under a third, 4.1.0).
+                limit = _k.get("cpu_seconds")
+                if limit and reference_seconds >= limit and "reference" not in seen:
+                    seen["reference"] = "stopped"
+                    return SandboxResult(-24, "", "", False)
+                seen["reference"] = 1
                 return SandboxResult(0, "", "", False)
             # A mutant is known by its code, not by the comment line of a
             # random length every copy ends in (3.0.18).

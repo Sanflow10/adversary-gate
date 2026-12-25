@@ -162,6 +162,78 @@ class TestProductionImportedTests(unittest.TestCase):
                 self.assertEqual("tests/helper.py" in found, app in whole, found)
                 self.assertNotIn("other/helper.py", found)
 
+    def test_a_package_that_is_not_a_test_package_does_not_reach_its_tests(self):
+        """``import pkg`` loads pkg's own modules. It made all 651 test modules
+        under ``sympy/*/tests`` product, and the star import and the alias of
+        ``import logging`` did the same (4.1.0)."""
+        for app in ("import pkg\n\n\ndef f():\n    return pkg.core.X\n",
+                    "from pkg import *\n\n\ndef f():\n    return core.X\n",
+                    "import pkg.core\nimport logging\n"):
+            with self.subTest(app=app.splitlines()[0]), tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                _tree(root, {
+                    "app.py": app,
+                    "pkg/__init__.py": "from pkg import core\n",
+                    "pkg/core.py": "X = 1\n",
+                    "pkg/tests/__init__.py": "",
+                    "pkg/tests/test_core.py": "def test_c():\n    pass\n",
+                    "testing/conftest.py": "",
+                    "testing/logging/test_fixture.py": "def test_f():\n    pass\n",
+                })
+                self.assertEqual(production_imported_tests(root), frozenset())
+
+    def test_a_test_package_reached_from_its_parent_is_imported_whole(self):
+        """``pkg.tests`` named from ``import pkg``, or ``from pkg import tests``,
+        then any name: as for ``import tests`` (3.0.11)."""
+        for app in ("import pkg\n\n\ndef f():\n    return getattr(pkg.tests, 'rates').X\n",
+                    "from pkg import tests\n\n\ndef f():\n    return getattr(tests, 'rates').X\n"):
+            with self.subTest(app=app.splitlines()[0]), tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                _tree(root, {
+                    "app.py": app,
+                    "pkg/__init__.py": "",
+                    "pkg/tests/__init__.py": "",
+                    "pkg/tests/rates.py": "X = 1\n",
+                    "pkg/tests/test_rates.py": "def test_r():\n    pass\n",
+                })
+                self.assertEqual(production_imported_tests(root), frozenset(
+                    {"pkg/tests/__init__.py", "pkg/tests/rates.py", "pkg/tests/test_rates.py"}))
+
+    def test_a_package_named_like_a_test_package_counts_as_one(self):
+        """``testing`` or ``test``, with no ``tests`` in its path."""
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            _tree(root, {
+                "app.py": "import testing\n\n\ndef f():\n    return getattr(testing, 'test_x').X\n",
+                "testing/__init__.py": "",
+                "testing/test_x.py": "X = 1\n",
+            })
+            self.assertEqual(production_imported_tests(root), frozenset({"testing/test_x.py"}))
+
+    def test_a_package_under_tests_counts_as_one_whatever_its_name(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            _tree(root, {
+                "app.py": "from tests import fixtures\n\n\ndef f():\n    return getattr(fixtures, 'data').X\n",
+                "tests/__init__.py": "",
+                "tests/fixtures/__init__.py": "",
+                "tests/fixtures/data.py": "X = 1\n",
+            })
+            self.assertIn("tests/fixtures/data.py", production_imported_tests(root))
+
+    def test_a_test_package_imported_by_its_bare_name_counts_as_one(self):
+        """``tests/`` is on pytest's path, so ``import helpers_pkg`` is
+        ``tests/helpers_pkg``: judged by where it is, not by the name used."""
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            _tree(root, {
+                "app.py": "import helpers_pkg\n\n\ndef f():\n    return getattr(helpers_pkg, 'data').X\n",
+                "tests/helpers_pkg/__init__.py": "",
+                "tests/helpers_pkg/data.py": "X = 1\n",
+                "tests/test_app.py": "def test_a():\n    pass\n",
+            })
+            self.assertIn("tests/helpers_pkg/data.py", production_imported_tests(root))
+
 
 class TestIsTestFileIn(unittest.TestCase):
     def test_disguised_module_is_source_real_test_is_test(self):

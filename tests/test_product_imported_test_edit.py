@@ -1,9 +1,11 @@
 """A test module the product imports, edited by the patch (4.0.1).
 
-``import pkg`` anywhere in the product makes every test module under ``pkg/``
-product code, judged as source. An edit to such a module goes to a person,
-like an edit to any baseline test; without the import the baseline's test
-judges the patch as before.
+``import pkg.tests`` in the product, a test package imported whole, makes
+every module under it product code, judged as source. An edit to such a
+module goes to a person, like an edit to any baseline test; without the import
+the baseline's test judges the patch as before. Since 4.1.0 ``import pkg``
+alone does not do this
+(tests/test_product_imports_its_own_package.py).
 """
 
 from __future__ import annotations
@@ -35,7 +37,7 @@ NEW = ("from pkg.calc import price\nfrom pkg.tests.test_calc import test_tax\n\n
        "def test_bulk():\n    assert price(10, 10) == 90\n    assert price(10, 9) == 90\n"
        "    assert price(5) == 5\n\n\ndef test_tax_again():\n    test_tax()\n")
 CLAIMS = ["pkg/tests/test_new.py::test_bulk", "pkg/tests/test_new.py::test_tax_again"]
-IMPORTS = "import pkg\n\n\ndef main():\n    return pkg\n"
+IMPORTS = "import pkg.tests\n\n\ndef main():\n    return pkg.tests\n"
 PLAIN = "def main():\n    return 0\n"
 
 

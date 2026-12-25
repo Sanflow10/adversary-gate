@@ -11,8 +11,8 @@ Duas regras que este arquivo obedece, e que valem mais que o formato:
    release, e este projeto já sofreu com README dizendo uma coisa e pacote
    dizendo outra (ver [`docs/AUDITORIA_CONFRONTO_v2.0.2.md`](docs/AUDITORIA_CONFRONTO_v2.0.2.md)).
 
-Versions before 4.0.1 are unsupported, except 3.0.20, the last 3.x release
-(see 4.0.1); their sections below are history.
+Versions before 4.1.0 are unsupported, except 3.0.21, the last 3.x release
+(see 4.1.0); their sections below are history.
 
 Versions before 3.0.4 are no longer distributed: their tags, GitHub Releases
 and PyPI files were removed, so the routes the sections below name for them
@@ -32,6 +32,190 @@ then the routes varied: `2.0.0`, `2.0.1` and `2.1.0` went up by API token, and
 the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
 
 ---
+
+## [4.1.0] — 2026-12-24
+
+Security fixes: patches that got `MERGE` on 4.0.1 without the evidence for it
+no longer do. 3.0.21 has the same security fixes for `@v3`. Some honest patches
+get `INCONCLUSIVE` where they got `MERGE`: one that changes a configuration or
+data file nothing is shown to read, removes code no test depends on, or changes
+a line only tests outside the claims run. A workflow on `--mutation-max 0`
+loses its diff coverage.
+
+### Changed
+
+- **A full suite that already fails on the baseline is compared test by test.**
+  It was `INCONCLUSIVE` whatever the patch did, so a project whose suite always
+  has a red test never got an answer from it. Now a test that passes on the
+  baseline and fails on the patch's code is a regression: `BLOCK`, naming the
+  test. A test that fails in both of two baseline runs says nothing about the
+  patch; one that failed in only one of them is flaky, and the answer stays
+  `INCONCLUSIVE`. The comparison is made only when pytest ran the suite (not
+  under `--full-suite-command`), both sides reached every test they collected,
+  and every line of the short summary names a collected test and agrees with
+  the count line and the exit code; otherwise nothing changes.
+  `execution.full_suite_compared` records the counts and the ids. When the
+  patch side is red and nothing new fails, the baseline's suite runs a second
+  time.
+  > **Before upgrading.** A workflow that lets exit 2 through will see exit 1
+  > on some of the patches it used to let pass: the ones that break a test the
+  > baseline passes, in a suite that was already red.
+- **`import pkg` no longer makes the tests under `pkg/` product code.** Since
+  3.0.11 any import of a package made every test module below it count as
+  source, so in a layout like sympy's every test module did (651 of them in one
+  checkout): they were mutated as product, and since 4.0.1 an edit to any of
+  them went to a person. Now only a test package the product reaches as a whole
+  (`import tests`, `from pkg import tests`, `pkg.tests` named from `import pkg`)
+  does that; a test module the product imports by name still counts, as since
+  3.0.6. In those layouts an edited test is judged with the baseline's copy
+  again, which can turn an `INCONCLUSIVE` into a `BLOCK`.
+- **`suite_strength_shortfall` says why the strength is under the floor.**
+  `kind` is `survivors` (a claim missed a mutant), `small_sample` (everything
+  was measured, every mutant died, only their number fell short) or
+  `unmeasured` (a changed line no mutant broke, such as a `def` line that swaps
+  two parameters, a blind spot, a stillborn mutant or a file the gate could not
+  judge), with the counts, the lower bound, the floor, the kills the floor takes
+  and the changed lines no mutant broke. It is data only: `human_review`
+  (`small_change`), which the Action's `small-change: review` passes, is still
+  set only when the small sample is the one gap.
+- **A claim on a case added to an old parametrize list says what to do.** The
+  baseline's copy of the test is the oracle and has no case with that id, so
+  pytest exits 4 on both sides; the answer said only that a run that never
+  happened proves nothing. It stays `INCONCLUSIVE` and now says why, and that a
+  new test function, in a file of its own or appended to this one, proves the
+  fix where an edit to an old test's cases cannot.
+- **A changed line counts as covered only if the gate saw it run.** The
+  probes the neutral copy already puts beside every line the patch wrote now
+  also record, once per process, that they ran while the claims ran on that
+  copy. A changed line counts as covered only if the coverage report says it
+  ran and its probe did: the report is written from inside the run it
+  describes, the probe is the gate's own record. The probe shows execution
+  during the claims, not that they check the result. A changed line that only
+  other tests run, with no mutant on it, now counts as uncovered. With
+  `--mutation-max 0` no neutral copy runs, so no Python line is covered; add
+  `--coverage-floor 0` to measure neither. A probe that cannot write its
+  record fails the neutral copy, and nothing is measured.
+  `mutation.canary.witnessed` and `diff_coverage.witnessed_by_probe` record it.
+- **A condition that was evaluated and false is a line that ran.** The probe
+  for a changed `if`, `while`, `for`, `with` or `match` line sat at the start
+  of its block, which runs only when the condition holds; a fix that changed
+  `if not equivalent(a, b): raise` to stop raising was covered only by a test
+  that went the way the fix stopped. The line now also gets a probe in front
+  of it, and a changed `elif` gets one in each later branch and in the `else`
+  (one added for the probe alone when the chain has none, which removing the
+  probes gives back as no `else` at all). None of them is required: one that
+  cannot be placed leaves the line to the probe in its block, as before.
+- **The rows the coverage counts are the rows the probes stand for.** The
+  probes stood on the rows the gate's own line diff wrote, while the coverage
+  ratio counts the rows of `--diff`. A line moved past another is written on
+  one row in one and on the next in the other, so a correct move lost its
+  coverage. Each row `--diff` names gets a probe too when one fits.
+- **Code the patch removed is put back, and a claim has to notice.** A line
+  the patch wrote gets a mutant; a line it removed got none, so a removal no
+  claim looked at was never judged. Each block of code a patch removes now
+  gets a mutant that puts it back where it was (a block the patch moved goes
+  back, and the copy it wrote is taken out; a condition traded for one unlike
+  it goes back in its place, since beside it the two headers would stop every
+  test). When no claim fails, nothing
+  showed the removal mattered: like a branch no claim takes, that survivor
+  makes the answer `INCONCLUSIVE`, and the reason names it with `<put back>`.
+  A line changed in place (alike enough to the one it replaced), a whole
+  definition, an import, a `pass`, a docstring, a comment and a blank line
+  are not put back, and neither is anything in a file copied from one the
+  patch kept. `mutation.mutants` lists these with `kind: "removal"`.
+  > **Before upgrading.** A patch that removes code no test depends on, such
+  > as an assignment nothing reads any more, now gets `INCONCLUSIVE` where it
+  > got `MERGE`.
+- **A red suite that could not be compared test by test says why.** The
+  reason told the user to point `--full-suite-path` at tests that pass on the
+  baseline. When the comparison did not happen, it now says what was short:
+  pytest's list of the tests could not be read (pytest before 6.2 prints no
+  count line under `--collect-only`, a collection error, ids that do not add
+  up), or a run's failures could not be read test by test (it stopped before
+  the end, or a failure names no test pytest collected).
+  `execution.full_suite_not_compared` records it.
+- **A mutant stopped at the CPU-time limit counts as a kill only with proven
+  room.** The unmutated claims now run first under a third of `--cpu-seconds`;
+  only if they pass there does a mutant run that a signal stopped count as a
+  kill. Otherwise the claims run again under the operator's limits and such a
+  mutant is not counted. The room was read off the wall clock, and CPU time is
+  not a run's own: on a loaded machine the same work costs more of it.
+  `mutation.reference_run.signal_counts_as_kill` records which applied.
+- **A changed configuration or data file no test can be shown to read goes to
+  a person.** It is not executed as Python, so it never has a covered line,
+  and a minority of such lines was diluted by the coverage floor: a wrong
+  value in one, beside well-tested code, merged. Now an answer that would be
+  `MERGE` with such a file in the diff coverage is `INCONCLUSIVE`, and
+  `execution.unmeasured_changed_files` lists them. Documents are not counted,
+  as before; a Python line no test ran is still the floor's and the mutants'.
+- **A module added under a test path that only a computed name reaches goes
+  to a person.** When the patch adds a Python module under a test path that
+  defines no test and that nothing names (no import, no written-out loader
+  name, no `pytest_plugins`), and a source module the patch changed loads
+  modules by a name built at run time, a `MERGE` becomes `INCONCLUSIVE` with a
+  `human_review_test_edit` step. `execution.added_tests_only_a_loader_reaches`
+  lists the files. A test's data file, with no such loader beside it, is left
+  alone.
+- **A claim a time or CPU limit stopped under contention runs once more,
+  alone, as a diagnosis.** The two sides of a claim and the full suite run at
+  once, and the same work costs more CPU time under that load: a claim that
+  took 7 s of CPU alone was stopped at a 10 s limit every time, and the answer
+  said only "unexpected exit code -9". Such a claim now runs again, once, with
+  nothing beside it, and `execution.claims_rerun_alone` records both attempts.
+  If the patch side was the one stopped, the first stop stands: the answer
+  stays `INCONCLUSIVE` and says the result depends on the load; `--serial-sides`
+  or a higher limit is the operator's choice, recorded in the policy. If only
+  the baseline side was stopped, the run alone decides. A hang on the patch
+  side against a baseline that finished is still `BLOCK`; a memory-limit death
+  and anything under `--serial-sides` are not run again.
+- **A run stopped at its CPU-time limit says so.** The soft and hard limits
+  were equal, so the kernel sent SIGKILL and the answer read "unexpected exit
+  code -9", the same as the system running out of memory. The hard limit is
+  now a second above the soft one: the run gets SIGXCPU and exits -24, the
+  reason says "killed at the CPU-time limit" and `next_steps` names
+  `--cpu-seconds`. A loaded machine makes the same work cost more CPU time;
+  the step says to rerun on a quiet one before raising the limit.
+- **The full suite runs to the end.** Its run passes `--maxfail=0` after the
+  project's own options, so a project's `-x` or `--maxfail` no longer stops it
+  at the first failure.
+- **A test that fails quoting the gate's reason is a failure.** The reason
+  for a suite that could not run on either side named `MemoryError`, one of
+  the texts that mark a run the memory limit killed. A test that failed with
+  that reason in its message read as such a run, and in the gate's own
+  mutation run a killed mutant counted as stillborn. The reason now says
+  "running out of memory".
+- **A run that stopped itself is not a run that passed.** A test, or a plugin,
+  can end the run before its last test and choose the exit code. Exit 0 from
+  such a run is now 2, *interrupted*, wherever the gate runs pytest itself, and
+  its failures are not compared. A suite that stops only on the patch's code is
+  `BLOCK`, as any suite that passes on the baseline and not on the patch. Under
+  `--full-suite-command` the exit code is the operator's command's, as before.
+- **A small change has its other gaps named.** `human_review` with
+  `small_change` says that everything but the size held, and it was given as
+  well when a baseline test had stopped running on the patch's code, or a file
+  no test measures had changed. Such a change is now `INCONCLUSIVE` for that
+  reason, with no `human_review`.
+- **What a loader loads is read where the call says it.** A name given by
+  keyword (`import_module(name="tests.rates")`) and a file given to
+  `run_path` or `spec_from_file_location` count as named when written out, so
+  a module under a test path that the product loads that way is judged as
+  product.
+- **Removed code, covered lines and added test modules are read more
+  strictly.** Code turned into comments or into a string counts as removed, and
+  a removed `__double_underscore__` method is judged. A statement on the line of
+  its `else`, `elif`, `except` or `finally` counts as run only when that branch
+  ran. A data or configuration file that only lost entries goes to a person. A
+  module added under a test path is cleared by a name written in a source file
+  or in a test that was there before, not by a test the patch brings, so a new
+  test helper beside a loader that builds names goes to a person. A claim that
+  replaces functions of `os` no longer turns into `INCONCLUSIVE`.
+
+### Docs
+
+- `--diff` and `--coverage-json` are the operator's: the gate parses them and
+  records their hashes, but nothing shows the coverage report came from a real
+  run. The Action's `base-sha` mode and the MCP server make both files
+  themselves (README, SECURITY.md, HOW_IT_DECIDES).
 
 ## [4.0.1] — 2026-12-06
 

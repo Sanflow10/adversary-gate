@@ -84,6 +84,8 @@ _TREE_SKIP = frozenset({".git", "__pycache__", ".pytest_cache", "node_modules"})
 
 #: ``test_add[1-2]`` -> ``test_add``: a parametrised id names one function.
 _PARAMS = re.compile(r"\[.*\]$")
+#: pytest's usage error: what it exits with when a node id names nothing.
+_PYTEST_USAGE = 4
 
 
 def _defines_test(test_file: Path, test_id: str) -> Optional[bool]:
@@ -662,6 +664,22 @@ class Gate:
                     f"judged by the baseline's version of {claim.test_path} and its test "
                     f"files (the patch rewrote {', '.join(changed)}): {verdict.reason}"
                 )
+                run = verdict.outcome_run
+                if (_PARAMS.search(claim.test_id) and run is not None
+                        and set(run.baseline_exit_codes) == {_PYTEST_USAGE}):
+                    # Never ran on the baseline (UNVERIFIED), the function is
+                    # there and pytest found no node: a case the
+                    # patch added to a parametrize list the baseline had. It
+                    # read as "a run that never happened" and named nothing to
+                    # do (requests-5414, SWE-bench, 4.1.0).
+                    verdict.reason += (
+                        f". The baseline's copy defines {_PARAMS.sub('', claim.test_id)} but "
+                        "has no case with that id: a case added to the parametrize list of a "
+                        "test the baseline already had is an edit to that test, which the "
+                        "baseline cannot judge. To prove the fix with it, put the case in a "
+                        "new test function, in a file of its own or appended to this one; "
+                        "otherwise a person reviews the edit"
+                    )
                 if verdict.outcome is Outcome.REFUTED:
                     # AG-038: a fix that changes behaviour on purpose, and edits
                     # the old test to match, is blocked here exactly like a bug
@@ -986,6 +1004,7 @@ class Gate:
         full_suite_passed: bool = True,
         full_suite_exit_codes: Optional[Sequence[int]] = None,
         suite_strength_unverified: bool = False,
+        full_suite_new_failures: Optional[Sequence[str]] = None,
     ) -> Decision:
         """Patch-level decision. Fail-closed by construction.
 
@@ -1032,6 +1051,12 @@ class Gate:
         ``suite_strength_unverified`` says "there was code to judge and we
         could not judge it". It is distinct from ``suite_strength is None``,
         which means "no code changed, the question does not apply".
+
+        ``full_suite_new_failures`` is set when a suite red on both sides was
+        compared test by test (4.1.0), and supersedes the exit codes: the
+        tests that fail on the patch's code and passed on the baseline. Any
+        is a collateral regression, as when the whole suite passed there;
+        none is a suite the patch kept as it found it.
         """
         if not 0 <= rounds_used <= self.max_rounds:
             return Decision.INCONCLUSIVE
@@ -1043,7 +1068,11 @@ class Gate:
             return Decision.BLOCK
 
         full_suite_unverifiable = False
-        if full_suite_exit_codes is not None:
+        if full_suite_new_failures:
+            return Decision.BLOCK
+        if full_suite_new_failures is not None:
+            pass  # red on both sides, and nothing failed that passed on the baseline
+        elif full_suite_exit_codes is not None:
             if len(full_suite_exit_codes) != 2:
                 return Decision.INCONCLUSIVE
             baseline_code, patch_code = full_suite_exit_codes

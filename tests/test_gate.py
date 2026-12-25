@@ -1007,8 +1007,12 @@ class TestCliExitCodes(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             self._tree(root, break_patch=False)
-            # calc.py line 2 is the only added line in this diff; the report
-            # either executed it or did not.
+            # calc.py line 2 is the only added line in this diff -- and in the
+            # tree: since 4.1.0 a line counts as covered only if the neutral
+            # copy's probe saw it run, and a change the tree does not have
+            # runs no probe. One line has few mutants; the floor is off here,
+            # this is about coverage.
+            (root / "patch" / "calc.py").write_text("def add(a, b):\n    return (a + b)\n")
             (root / "change.diff").write_text(
                 "--- a/calc.py\n+++ b/calc.py\n@@ -1,2 +1,2 @@\n"
                 " def add(a, b):\n-    return a + b\n+    return (a + b)\n"
@@ -1018,7 +1022,8 @@ class TestCliExitCodes(unittest.TestCase):
 
             (root / "full.json").write_text(full)
             code = self._invoke(
-                root, ["--diff", str(root / "change.diff"), "--coverage-json", str(root / "full.json")]
+                root, ["--diff", str(root / "change.diff"), "--coverage-json", str(root / "full.json"),
+                       "--suite-strength-floor", "0"]
             )
             self.assertEqual(code, EXIT_MERGE)
 

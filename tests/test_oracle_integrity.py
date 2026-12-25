@@ -389,7 +389,10 @@ class TestTestLinesDoNotInflateDiffCoverage(unittest.TestCase):
             decision = _last_decision(log)
             self.assertEqual(decision["diff_coverage"]["changed_lines"], 10)
             self.assertEqual(decision["diff_coverage"]["test_lines_excluded"], 40)
-            self.assertAlmostEqual(decision["diff_coverage_ratio"], 0.1)
+            # 1 of 10 by the report; since 4.1.0 a line counts as covered only
+            # if the neutral copy's probe saw it run, and --mutation-max 0 runs
+            # none: 0 of 10. The 40 test lines stay out of the ratio either way.
+            self.assertAlmostEqual(decision["diff_coverage_ratio"], 0.0)
             self.assertEqual(code, EXIT_INCONCLUSIVE)
 
 

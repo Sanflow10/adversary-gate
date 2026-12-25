@@ -339,7 +339,7 @@ def _limit_resources(
     ``--memory none``) and records in the artefact; the JVM and Node cannot
     start under an address-space limit at all.
     """
-    def _set(kind: int, value: int) -> None:
+    def _set(kind: int, value: int, grace: int = 0) -> None:
         # Never above the hard limit the gate itself runs under: an
         # unprivileged process cannot raise it, and asking failed the child in
         # preexec_fn before the test started (3.0.15) -- the coverage pass asks
@@ -348,15 +348,20 @@ def _limit_resources(
         # A ``resource`` without ``getrlimit`` is set as asked, as before.
         getrlimit = getattr(resource, "getrlimit", None)
         hard = getrlimit(kind)[1] if getrlimit else None
+        ceiling = value + grace
         if hard is not None and hard != getattr(resource, "RLIM_INFINITY", None):
-            value = min(value, hard)
-        resource.setrlimit(kind, (value, value))
+            value, ceiling = min(value, hard), min(ceiling, hard)
+        resource.setrlimit(kind, (value, ceiling))
 
     def _apply() -> None:
         if resource is None:
             return
         if cpu_seconds is not None:
-            _set(resource.RLIMIT_CPU, cpu_seconds)
+            # A second between the soft and the hard limit (4.1.0): at the soft
+            # one the run gets SIGXCPU and exits -24, which names the CPU limit.
+            # With both equal the kernel sent SIGKILL, and the answer said
+            # "unexpected exit code -9" (pylint-6903, SWE-bench).
+            _set(resource.RLIMIT_CPU, cpu_seconds, grace=1)
         if mem_bytes is not None:
             _set(resource.RLIMIT_AS, mem_bytes)
         _set(resource.RLIMIT_CORE, 0)
@@ -565,7 +570,8 @@ def run_test(
         code = (
             returncode
             if command
-            else _nothing_passed(_detect_harness_error(returncode, stdout, stderr), stdout)
+            else _nothing_passed(
+                _stopped_with_zero(_detect_harness_error(returncode, stdout, stderr), stdout), stdout)
         )
         return SandboxResult(_detect_resource_death(code, stdout, stderr), stdout, stderr, False)
     except subprocess.TimeoutExpired as exc:
@@ -632,6 +638,19 @@ def summary_lines(stdout: str) -> List[str]:
     """pytest's count lines in ``stdout``, colour codes removed."""
     lines = (without_colour(raw).strip() for raw in stdout.splitlines())
     return [line for line in lines if _SUMMARY.match(line)]
+
+
+def _stopped_with_zero(exit_code: int, stdout: str) -> int:
+    """Exit 0 from a run that ended before its last test is 2, *interrupted*."""
+    # ``pytest.exit(reason, returncode=0)``: the tests after it never ran, and
+    # pytest exits with the code it was given. A baseline test that stopped the
+    # suite on the patch's code passed for a suite with nothing failing
+    # (4.1.0). pytest names the stop below its count line, on a line of ``!``.
+    if exit_code != 0:
+        return exit_code
+    lines = [without_colour(raw).strip() for raw in stdout.splitlines()]
+    counts = [index for index, line in enumerate(lines) if _SUMMARY.match(line)]
+    return 2 if any(line.startswith("!") for line in lines[max(counts, default=0):]) else 0
 
 
 def _nothing_passed(exit_code: int, stdout: str) -> int:
