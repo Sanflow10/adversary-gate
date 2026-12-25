@@ -123,6 +123,24 @@ class TestWhatIsPutBack(unittest.TestCase):
         after = "def walk(n):\n    go(n)\n    check(n)\n    walk(n.next)\n    return 1\n"
         self.assertEqual([label.split()[0] for label, _ in _sites(before, after)], ["<put"])
 
+    def test_a_header_on_the_last_lines_of_a_function_goes_back_in_its_place(self):
+        before = "def f(u):\n    go(u)\n    if u.owner:\n        stop()\n\n\nX = 1\n"
+        after = before.replace("if u.owner:", "for q in range(9):")
+        self.assertEqual(_target(before, after), [before])
+
+    def test_a_call_to_a_function_that_does_not_hold_the_check(self):
+        after = "def log(user):\n    print(user)\n\n\ndef delete(user, item):\n    log(user)\n    return item\n"
+        self.assertEqual([label for label, _ in _sites(AUTH, after)], ["<put back> if not user.admin:"])
+
+    def test_an_import_for_a_check_that_reads_nothing_else(self):
+        self.assertEqual(_target("from m import need\n\n\ndef f():\n    need()\n    return 1\n",
+                                 "def f():\n    return 1\n"),
+                         ["def f():\n    from m import need\n    need()\n    return 1\n"])
+
+    def test_an_import_inside_the_check_goes_back_once(self):
+        before = "def f(u):\n    from m import need\n    need(u)\n    return 1\n"
+        self.assertEqual(_target(before, "def f(u):\n    return 1\n"), [before])
+
     def test_a_check_moved_into_a_function_it_calls_is_asked_through_the_call(self):
         after = "def _check(user):\n" + GUARD + "\n\ndef delete(user, item):\n    _check(user)\n    return item\n"
         self.assertEqual(_sites(AUTH, after), [("<without> _check(user)", None)])
@@ -200,6 +218,21 @@ class TestWhenAFailureCounts(unittest.TestCase):
                 after = before.replace("    if level < 3:", "    if not isinstance(user, object):")
                 after = after.replace("level = user.level", "rank = user.level") if rename else after
                 self.assertEqual(_sites(before + other, after + other), [("<put back> if level < 3:", check)])
+
+    def test_a_header_that_reads_an_import(self):
+        # Gone with the header, the import goes back above it; under another
+        # name, the file still has it.
+        before = "from m import need as n\n\n\ndef f(u):\n    if n(u):\n        return 1\n    return 2\n"
+        traded = before.replace("if n(u):", "while u.is_waiting:")
+        self.assertEqual(_sites(before, traded), [("<put back> if n(u):", None)])
+        gone = traded.replace("from m import need as n\n\n\n", "")
+        self.assertEqual(_sites(before, gone), [("<put back> if n(u):", None)])
+
+    def test_an_elif_goes_back_without_an_import_above_it(self):
+        before = ("from m import need\n\n\ndef f(u):\n    if u:\n        return 1\n"
+                  "    elif need(u):\n        return 2\n    return 3\n")
+        after = "def f(u):\n    if u:\n        return 1\n    return 3\n"
+        self.assertEqual(_target(before, after), [before.split("\n\n\n")[1]])
 
     def test_text_in_the_block_keeps_its_columns(self):
         before = 'def f(u):\n    q(u, """\na\n  b""")\n    return 1\n'

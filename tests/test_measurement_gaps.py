@@ -262,6 +262,22 @@ class TestALineWithNoOperatorIsBroken(unittest.TestCase):
         self.assertIn("calc.py:2", detail["unmutated_lines"])
         self.assertTrue(score.is_measured, detail["reason"])
 
+    def test_a_changed_except_is_listed_and_leaves_no_census(self):
+        """Up to 4.1.0 no mutant broke it and nothing said so."""
+        def body(errors):
+            return ("def f(d, k):\n    try:\n        return d[k]\n"
+                    f"    except{errors}:\n        return None\n")
+        test = "from calc import f\n\n\ndef test_f():\n    assert f({}, 1) is None\n    assert f({1: 2}, 1) == 2\n"
+        for errors, rows in ((" Exception", [4]), ("", [4]), (" (KeyError,\n            OSError)", [4, 5])):
+            with self.subTest(errors=errors), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                _sides(root, {"calc.py": body(" KeyError") + "\n\nX = 1 + 1\n", "test_c.py": test},
+                       {"calc.py": body(errors) + "\n\nX = 1 + 2\n"})
+                _, detail = measure_mutation_score(root / "baseline", root / "patch", "test_c.py",
+                                                   targets=["test_c.py::test_f"], census_min=1)
+                self.assertEqual(detail["unmutated_lines"], [f"calc.py:{row}" for row in rows])
+                self.assertIn("no mutation site: calc.py:4", detail["census"]["why_not"])
+
 
 class TestAHeaderLineIsBroken(unittest.TestCase):
     """A default value, a decorator or a base class: lines that run on import alone.
