@@ -95,11 +95,14 @@ class TestWhatStoppedIt(unittest.TestCase):
         self.assertIn("no plugin", _step("no plugin")["why"])
         for error in ("", "out of memory"):
             self.assertEqual(_step(error)["action"], "raise_limit")
+        unsaid = cli._next_steps(Decision.INCONCLUSIVE, HELD, (4, 4), ARGS, coverage_ratio=1.0, mutation={})
+        self.assertEqual(unsaid[0], _step(""))
 
     def test_an_option_the_project_asks_for_and_nothing_provides(self):
         code, payload = _gate({"pytest.ini": "[pytest]\naddopts = --not-an-option-here\n"})
         self.assertEqual(code, EXIT_INCONCLUSIVE, payload["reason"])
         self.assertIn("unrecognized arguments: --not-an-option-here", payload["reason"])
+        self.assertIn("unrecognized arguments: --not-an-option-here", str(payload["next_steps"]))
         self.assertNotIn("memory", payload["reason"])
 
     def test_the_answer_quotes_the_baseline_and_never_the_patch(self):
