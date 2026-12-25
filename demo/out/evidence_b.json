@@ -1,6 +1,6 @@
 {
-  "record_id": "d9f6ef94e92143b59c48cc583a4d26df",
-  "ts": "2026-12-06T17:48:01.153797+00:00",
+  "record_id": "240fdfe4a8d14a508ec56cff2de2abfb",
+  "ts": "2026-12-25T00:25:03.378879+00:00",
   "kind": "decision",
   "decision": "inconclusive",
   "rounds_used": 4,
@@ -82,8 +82,9 @@
     },
     "reference_run": {
       "exit_code": 0,
-      "seconds": 0.4,
-      "hang_counts_as_kill": true
+      "seconds": 0.396,
+      "hang_counts_as_kill": true,
+      "signal_counts_as_kill": true
     },
     "reference_after": {
       "exit_code": 0
@@ -94,7 +95,16 @@
       "files": [
         "calc.py"
       ],
-      "exit_code": 0
+      "exit_code": 0,
+      "witnessed": {
+        "calc.py": [
+          2,
+          6,
+          10,
+          14,
+          18
+        ]
+      }
     },
     "added_files": {},
     "mutants_needed": 5,
@@ -140,7 +150,7 @@
   },
   "discovery": null,
   "coverage_floor": 0.8,
-  "gate_version": "3.0.20",
+  "gate_version": "3.0.21",
   "policy": {
     "test_support": [],
     "triage": "none",

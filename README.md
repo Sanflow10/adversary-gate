@@ -326,6 +326,11 @@ Action stopped before the gate ran. Let `2` pass only where you know the gate
 cannot measure the change, for example with `paths:` on a separate workflow;
 everywhere else, leave the default.
 
+Expect `INCONCLUSIVE` on honest pull requests that change a configuration or
+data file, or remove code no test depends on (3.0.21): the gate cannot show a
+test checked those, so a person reviews them. See the
+[decision matrix](docs/HOW_IT_DECIDES.md#patch-decision-matrix).
+
 **It runs your tests on your Python.** The gate itself lives in a private venv
 on its own 3.12, and your job's `python` is the same before and after the step.
 The tests run on the first `python`/`python3` on `PATH` that can import pytest —
@@ -334,8 +339,8 @@ the one your `setup-python` step put there — or on the interpreter you name wi
 `timeout`, `cpu-seconds`, `memory`, `pass-env` and `env` are the CLI flags
 above.
 
-> **Which ref?** This is 3.0.20, the last 3.x release, on the floating `v3`
-> tag: the fixes to the answers that 4.0.1 has, with the 3.x defaults
+> **Which ref?** This is 3.0.21, the last 3.x release, on the floating `v3`
+> tag: the security fixes to the answers that 4.1.0 has, with the 3.x defaults
 > (`sandbox: auto`, the MCP baseline pin optional), and no fixes after it.
 > `v4` follows the newest 4.x release. Moving from `@v3` to `@v4` needs bubblewrap on the runner, or
 > `sandbox: none`; GitHub's hosted Ubuntu runners have it. The
@@ -403,12 +408,12 @@ pip install adversary-gate
 ```
 
 PyPI gets each release from a signed tag through Trusted Publishing, and every
-file carries a PyPI provenance attestation. Versions before 3.0.20, and 3.x
+file carries a PyPI provenance attestation. Versions before 3.0.21, and 3.x
 once 4.x has a fix it lacks, are unsupported: each lacks fail-open fixes (a patch reaching `MERGE` it should
 not) that came after it. To pin the version:
 
 ```bash
-pip install adversary-gate==3.0.20
+pip install adversary-gate==3.0.21
 ```
 
 The same build is attached to the GitHub Release, at a plain public URL — no
@@ -416,7 +421,7 @@ PyPI, no GitHub login:
 
 ```bash
 # The tag carries the "v", the filename does not.
-pip install https://github.com/Sanflow10/adversary-gate/releases/download/v3.0.20/adversary_gate-3.0.20-py3-none-any.whl
+pip install https://github.com/Sanflow10/adversary-gate/releases/download/v3.0.21/adversary_gate-3.0.21-py3-none-any.whl
 ```
 
 Or follow `main` instead of a release:

@@ -11,7 +11,7 @@ Duas regras que este arquivo obedece, e que valem mais que o formato:
    release, e este projeto já sofreu com README dizendo uma coisa e pacote
    dizendo outra (ver [`docs/AUDITORIA_CONFRONTO_v2.0.2.md`](docs/AUDITORIA_CONFRONTO_v2.0.2.md)).
 
-Versions before 4.0.1 are unsupported, except 3.0.20, the last 3.x release;
+Versions before 4.0.1 are unsupported, except 3.0.21, the last 3.x release;
 their sections below are history.
 
 Versions before 3.0.4 are no longer distributed: their tags, GitHub Releases
@@ -33,14 +33,15 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
 
 ---
 
-## [Unreleased]
+## [3.0.21] — 2026-12-24
 
 The security fixes under 4.1.0, for workflows on `@v3`, with 3.0.20's
 defaults. 3.0.20 said it was the last 3.x release; 3.0.21 breaks that again,
 for the same reason: leaving `@v3` on a known wrong `MERGE` is worse. The
 other 4.1.0 changes (the red suite compared test by test and the reason given
 when it was not, `import pkg`, the shortfall field, the claim rerun alone) are
-not here. Upgrade to 4.1 for them.
+not here. Upgrade to 4.1 for them. 4.0.1 does not have the fixes below:
+`@v4` gets them in 4.1.0, released with this one.
 
 ### Fixed
 
@@ -101,13 +102,6 @@ not here. Upgrade to 4.1 for them.
 - **A module added under a test path that only a computed name reaches goes
   to a person.** `execution.added_tests_only_a_loader_reaches` lists the
   files; a `MERGE` becomes `INCONCLUSIVE` with `human_review_test_edit`.
-
-> **Before upgrading.** Some patches that got `MERGE` on 3.0.20 get
-> `INCONCLUSIVE` now: a config or data file changed with nothing shown to read
-> it, or a changed line only tests outside the claims ran. A workflow on
-> `--mutation-max 0` loses its diff coverage. A patch that removes code no
-> test depends on, such as an assignment nothing reads any more, gets
-> `INCONCLUSIVE` where it got `MERGE`.
 - **Removed code, covered lines and added test modules are read more
   strictly.** Code turned into comments or into a string counts as removed, and
   a removed `__double_underscore__` method is judged. A statement on the line of
@@ -117,6 +111,13 @@ not here. Upgrade to 4.1 for them.
   or in a test that was there before, not by a test the patch brings, so a new
   test helper beside a loader that builds names goes to a person. A claim that
   replaces functions of `os` no longer turns into `INCONCLUSIVE`.
+
+> **Before upgrading.** Some patches that got `MERGE` on 3.0.20 get
+> `INCONCLUSIVE` now: a config or data file changed with nothing shown to read
+> it, or a changed line only tests outside the claims ran. A workflow on
+> `--mutation-max 0` loses its diff coverage. A patch that removes code no
+> test depends on, such as an assignment nothing reads any more, gets
+> `INCONCLUSIVE` where it got `MERGE`.
 
 ## [3.0.20] — 2026-12-06
 
