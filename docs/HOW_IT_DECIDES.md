@@ -22,7 +22,7 @@ A single invariant governs the entire system:
 Three more changes go to a person where they used to merge (3.0.21), even in an honest patch:
 
 - **A configuration or data file** changed, and nothing shows a test read it. `execution.unmeasured_changed_files` lists it. Documents (`.md`, `LICENSE`) are not counted.
-- **Code the patch removed**, when putting it back makes no claim fail. The reason names it with `<put back>`. A test that fails with the old code in place answers it; so does removing dead code in a pull request of its own, which a person reviews.
+- **Code the patch removed**, when putting it back makes no claim fail. The reason names it with `<put back>`. A test that fails with the old code in place answers it, unless the old code only stops because the patch took away something it uses (4.1.1); so does removing dead code in a pull request of its own, which a person reviews.
 - **A module added under a test path** that only a name built at run time reaches. `execution.added_tests_only_a_loader_reaches` lists it.
 
 Precedence is `BLOCK` > `INCONCLUSIVE` > `MERGE`, and direct evidence always outranks missing evidence: a patch whose claim could not be executed but whose collateral run broke the suite is `BLOCK`, not a shrug.
