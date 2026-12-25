@@ -11,7 +11,7 @@ Duas regras que este arquivo obedece, e que valem mais que o formato:
    release, e este projeto já sofreu com README dizendo uma coisa e pacote
    dizendo outra (ver [`docs/AUDITORIA_CONFRONTO_v2.0.2.md`](docs/AUDITORIA_CONFRONTO_v2.0.2.md)).
 
-Versions before 4.0.1 are unsupported, except 3.0.21, the last 3.x release;
+Versions before 4.1.1 are unsupported, except 3.0.22, the newest 3.x release;
 their sections below are history.
 
 Versions before 3.0.4 are no longer distributed: their tags, GitHub Releases
@@ -33,7 +33,7 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
 
 ---
 
-## [Unreleased]
+## [3.0.22] — 2026-12-26
 
 The fixes under 4.1.1, for workflows on `@v3`, with 3.0.21's defaults: they
 correct the way 3.0.21 judges code a patch removed. 3.0.21 said it was the last
