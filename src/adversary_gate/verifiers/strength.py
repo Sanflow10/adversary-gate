@@ -1677,17 +1677,37 @@ def _one_per_line(source: str) -> str:
         return source
 
 
-def _functions(tree: Optional[ast.AST]) -> Dict[Tuple[str, int], ast.AST]:
-    """Each function at module or class level, by dotted name and how many had it before."""
-    found: Dict[Tuple[str, int], ast.AST] = {}
-    queue = [("", node) for node in getattr(tree, "body", ())]
+def _functions(tree: Optional[ast.AST]) -> List[Tuple[str, ast.AST]]:
+    """Each function, whatever holds it, with its dotted name."""
+    found: List[Tuple[str, ast.AST]] = []
+    queue = [("", tree)] if tree else []
     for prefix, node in queue:  # grows while it is read
-        if isinstance(node, ast.ClassDef):
-            queue.extend((f"{prefix}{node.name}.", child) for child in node.body)
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            count = sum(1 for name, _ in found if name == prefix + node.name)
-            found[(prefix + node.name, count)] = node
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            found.append((prefix + node.name, node))
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            prefix += node.name + "."
+        queue.extend((prefix, child) for child in ast.iter_child_nodes(node))
     return found
+
+
+def _same_functions(olds: List[Tuple[str, ast.AST]],
+                    news: List[Tuple[str, ast.AST]]) -> Dict[int, Tuple[ast.AST, ast.AST]]:
+    """Each function on both sides, by the line it had."""
+    # Of several with one name (``@overload``, a property and its setter), the
+    # one with the same decorators; what is left, in order.
+    pairs: Dict[int, Tuple[ast.AST, ast.AST]] = {}
+    left = list(news)
+    for alike in (True, False):
+        for name, node in olds:
+            if node.lineno in pairs:
+                continue
+            worn = [ast.dump(d) for d in node.decorator_list]
+            twin = next((new for new in left if new[0] == name
+                         and (not alike or [ast.dump(d) for d in new[1].decorator_list] == worn)), None)
+            if twin:
+                left.remove(twin)
+                pairs[node.lineno] = (node, twin[1])
+    return dict(sorted(pairs.items()))
 
 
 def _rows_of(node: ast.AST) -> set:
@@ -1790,22 +1810,27 @@ def _compiles(lines: List[str]) -> bool:
 
 
 def _called_instead(removed: List[str], function: ast.AST, was: ast.AST, new: List[str],
-                    functions: Iterable[ast.AST]) -> Optional[ast.Expr]:
-    """The call ``function`` now makes, on a line of its own, to the function that holds ``removed``."""
+                    functions: Iterable[ast.AST], stop: int, following: str) -> Optional[ast.expr]:
+    """The call ``function`` now makes, down to row ``stop``, to the function that holds ``removed``."""
     # Code taken out into a function of its own is still run through the call,
     # so putting it back beside the call changes nothing. Whether a claim looks
-    # at it is asked by taking the call out.
-    def calls(node: ast.AST) -> List[Tuple[str, ast.Expr]]:
-        return [(getattr(e.value.func, "id", getattr(e.value.func, "attr", "")), e) for e in ast.walk(node)
-                if isinstance(e, ast.Expr) and isinstance(e.value, ast.Call)]
+    # at it is asked by taking the call out. A call further down is no stand-in:
+    # the code between them now runs before the check. ``following``, the line
+    # that became row ``stop``, may be the call when it went with them.
+    def calls(node: ast.AST) -> List[Tuple[str, ast.Call]]:
+        return [(getattr(e.func, "id", getattr(e.func, "attr", "")), e) for e in ast.walk(node)
+                if isinstance(e, ast.Call)]
 
+    waited = {e.value: e for e in ast.walk(function) if isinstance(e, ast.Await)}
     before = {name for name, _ in calls(was)}
-    holds = set()
+    holds: Dict[str, int] = {}  # the last row a call to it may start on
     for other in functions:
         rows = [new[row].strip() for row in sorted(_rows_of(other))]
-        if other is not function and any(rows[i:i + len(removed)] == removed for i in range(len(rows))):
-            holds.add(other.name)
-    return next((e for name, e in calls(function) if name in holds - before), None)
+        if other is not function and other.name not in before:
+            for block, last in ((removed, stop - 1), ([*removed, following], stop)):
+                if any(rows[i:i + len(block)] == block for i in range(len(rows))):
+                    holds[other.name] = last
+    return next((waited.get(e, e) for name, e in calls(function) if e.lineno - 1 <= holds.get(name, -1)), None)
 
 
 def _removal_sites(before: str, source: str, witness: Optional[str] = None,
@@ -1851,36 +1876,37 @@ def _removal_sites(before: str, source: str, witness: Optional[str] = None,
     # Each function is compared with itself, and what is left with what is left:
     # over the whole file, a check taken out of one function was paired with the
     # same lines written in another, and nothing was removed (4.1.1).
-    was, now = _functions(old_tree), _functions(new_tree)
-    old_held, new_held = (set().union(*map(_rows_of, held.values())) for held in (was, now))
-    scopes: List[Tuple[List[int], List[int], Optional[Tuple[str, int]]]] = []
-    rest_old, rest_new = set(old_code), set(new_code)
-    for key in [key for key in was if key in now]:
-        ours, theirs = _rows_of(was[key]), _rows_of(now[key])
-        scopes.append(([r for r in old_code if r in ours], [r for r in new_code if r in theirs], key))
-        rest_old -= ours
-        rest_new -= theirs
-    scopes.append((sorted(rest_old), sorted(rest_new), None))
+    # One inside another is compared by itself and is no part of the outer one.
+    olds, news = _functions(old_tree), _functions(new_tree)
+    same = _same_functions(olds, news)
+    old_held, new_held = (set().union(*(_rows_of(node) for _, node in held)) for held in (olds, news))
+    spans = {key: (_rows_of(was), _rows_of(now)) for key, (was, now) in same.items()}
 
-    # (old rows, where they go back, end of what replaced them, blocks of
-    # ``new`` with no line they replaced, the function)
-    removed: List[Tuple[List[int], int, int, List[Tuple[int, int]], Optional[Tuple[str, int]]]] = []
+    def own_rows(code: List[int], side: int, key: Optional[int]) -> List[int]:
+        whole = set(code) if key is None else spans[key][side]
+        inner = set().union(*(span[side] for span in spans.values() if span[side] < whole or key is None))
+        return [row for row in code if row in whole and row not in inner]
+
+    scopes = [(own_rows(old_code, 0, key), own_rows(new_code, 1, key), key) for key in (*same, None)]
+
+    # (old rows, where they go back, end of what replaced them, the row after
+    # it and the old line there, blocks of ``new`` with no line they replaced,
+    # the function)
+    removed: List[Tuple[List[int], int, int, Tuple[int, str], List[Tuple[int, int]], Optional[int]]] = []
     for old_rows, new_rows, key in scopes:
         def real(at: int, rows: List[int] = new_rows) -> int:  # where in ``new`` the ``at``-th code line is
             return rows[at] if at < len(rows) else (rows[-1] + 1 if rows else len(new))
 
         def place(at: int, row: int) -> int:
-            # Where the block that began at ``row`` of ``old`` goes back. Between
-            # two functions, the line before it may be the end of one compared
-            # by itself.
-            if key is None:
-                above = next((r for r in reversed(old_code) if r < row), None)
-                owner = next((k for k in was if k in now and above in _rows_of(was[k])), None)
-                if owner is not None:
-                    return max(_rows_of(now[owner])) + 1
-                if at:
-                    return next((r for r in new_code if r > new_rows[at - 1]), new_rows[at - 1] + 1)
-            return real(at)
+            # Where the block that began at ``row`` of ``old`` goes back. The
+            # line before it may be the end of a function compared by itself.
+            whole = (set(range(len(old))), set(range(len(new)))) if key is None else spans[key]
+            above = next((r for r in reversed(old_code) if r < row), None)
+            inner = [span for span in spans.values() if above in span[0] and (key is None or span[0] < whole[0])]
+            if inner:
+                return max(max(inner, key=lambda span: len(span[0]))[1]) + 1
+            after = next((r for r in new_code if at and r > new_rows[at - 1]), None)
+            return after if after in whole[1] else real(at)
 
         # A line of code never stands for the same line inside a string, nor one
         # the module runs for the same line inside a function.
@@ -1910,23 +1936,24 @@ def _removal_sites(before: str, source: str, witness: Optional[str] = None,
                     if group and any(group[-1] - 1 < row < old_rows[i] for row in old_code):
                         if has_code(group):
                             start = place(at, group[0] - 1)
-                            removed.append((group, start, start, written, key))
+                            removed.append((group, start, start, (real(j2), ""), written, key))
                         group = []
                     group.append(old_rows[i] + 1)
                     continue
                 if has_code(group):
                     start, stop = place(at, group[0] - 1), real(paired[i] if i < i2 else j2)
+                    after = stop, old[old_rows[i]].strip() if i < i2 else ""
                     # What replaced it never reaches over a function it was not in.
                     others = new_held if group[0] - 1 not in old_held else set(new_code) - set(new_rows)
                     if others.intersection(range(start, stop)):
                         stop = start
-                    removed.append((group, start, max(start, stop), written, key))
+                    removed.append((group, start, max(start, stop), after, written, key))
                 group = []
                 if i < i2:
                     at = paired[i] + 1
     lost_names = set(gone)
 
-    def bound(key: Optional[Tuple[str, int]], tree: Optional[ast.AST] = new_tree) -> set:
+    def bound(key: Optional[int], tree: Optional[ast.AST] = new_tree) -> set:
         # What a line in that function can read: a name only another function
         # sets is not there.
         found: set = set()
@@ -1938,21 +1965,24 @@ def _removal_sites(before: str, source: str, witness: Optional[str] = None,
                 found |= _imported(node.names)
             else:
                 found |= {getattr(node, "arg", None), getattr(node, "name", None)}
-            if key is None or node is now[key] or not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if (key is None or not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    or spans[key][1] <= _rows_of(node)):
                 queue.extend(ast.iter_child_nodes(node))
         return found
 
     sites: List[Tuple[Mutation, str, Optional[str]]] = []
     lines = source.split("\n")
-    for number, (rows, at, end, written, key) in enumerate(removed):
+    for number, (rows, at, end, after, written, key) in enumerate(removed):
         block = [old[row] for row in range(rows[0] - 1, rows[-1])]
         text = {row - (rows[0] - 1) for row in old_text}
         shape = [line.strip() for line in block]
         label = next(line.strip() for line in block if line.strip())
-        call = key and _called_instead([x for x in shape if x], now[key], was[key], new, now.values())
+        call = None if key is None else _called_instead(
+            [x for x in shape if x], same[key][1], same[key][0], new, [node for _, node in news], *after)
         if call:
-            indent = new[call.lineno - 1][:call.col_offset]
-            target = new[:call.lineno - 1] + [indent + "pass"] + new[call.end_lineno:]
+            head = new[call.lineno - 1][:_char_col(new, call.lineno, call.col_offset)]
+            tail = new[call.end_lineno - 1][_char_col(new, call.end_lineno, call.end_col_offset):]
+            target = new[:call.lineno - 1] + [head + "None" + tail] + new[call.end_lineno:]
             sites.append((_splice(lines, target), f"<without> {ast.unparse(call)}", None))
             continue
         span = set(range(rows[0], rows[-1] + 1))

@@ -50,11 +50,13 @@ correct the way 3.0.21 judges code a patch removed. 3.0.21 said it was the last
   the reason. `mutation.mutants` has `put_back` for each.
 - **Each function is compared with itself.** The removed lines were looked for
   over the whole file, so the same lines elsewhere could stand for them. Code
-  the module runs is not compared with code inside a function either.
+  the module runs is not compared with code inside a function either. That
+  holds for a function inside another, such as a route in an app factory.
 - **Statements that share a line are compared one by one.**
 - **Code taken out into a function is asked about through the call.** When the
   function it left now calls the one that holds it, the mutant takes the call
-  out (`<without>` in the reason), and a claim has to notice.
+  out (`<without>` in the reason), and a claim has to notice. A call further
+  down than the code was does not stand for it.
 - **A suite that cannot run says why.** Exit 2, 3 or 4 on both sides was always
   blamed on memory. The reason and `execution.full_suite_error` now quote what
   the test runner said on the baseline, such as `unrecognized arguments:
