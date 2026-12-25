@@ -32,7 +32,7 @@ AUTH = "def delete(user, item):\n" + GUARD + "    return item\n"
 
 
 def _labels(before: str, after: str) -> list:
-    return [label for _, label in _removal_sites(before, after)]
+    return [label for _, label, _ in _removal_sites(before, after)]
 
 
 class TestARemovalThatDoesNotLookLikeOne(unittest.TestCase):
@@ -55,12 +55,12 @@ class TestARemovalThatDoesNotLookLikeOne(unittest.TestCase):
     def test_putting_the_guard_back_leaves_the_text_that_quotes_it(self):
         quoted = AUTH.replace(GUARD, '    _g = """\n' + GUARD + '    """\n')
         target = AUTH.split("\n")[:3] + quoted.split("\n")[1:]
-        self.assertEqual([m for m, _ in _removal_sites(AUTH, quoted)], [_splice(quoted.split("\n"), target)])
+        self.assertEqual([m for m, _, _ in _removal_sites(AUTH, quoted)], [_splice(quoted.split("\n"), target)])
 
     def test_a_moved_line_that_holds_a_string_still_goes_back_without_its_copy(self):
         before = "def f(a):\n    log('one')\n    log('two, the longer')\n    return a\n"
         after = "def f(a):\n    log('two, the longer')\n    log('one')\n    return a\n"
-        self.assertEqual([m for m, _ in _removal_sites(before, after)],
+        self.assertEqual([m for m, _, _ in _removal_sites(before, after)],
                          [_splice(after.split("\n"), before.split("\n"))])
 
     def test_a_text_that_stayed_a_text_removes_nothing(self):
