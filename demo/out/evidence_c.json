@@ -1,6 +1,6 @@
 {
-  "record_id": "7457d8d50b324ea08c059f78b7423685",
-  "ts": "2026-12-06T17:47:07.291149+00:00",
+  "record_id": "c5875cc500ca4d36aa73ca947c6fb2a7",
+  "ts": "2026-12-25T00:59:57.203254+00:00",
   "kind": "decision",
   "decision": "merge",
   "rounds_used": 4,
@@ -25,7 +25,8 @@
     "test_lines_excluded": 0,
     "test_files_excluded": [],
     "diff_sha256": "584281a50da44155517f2cb1414c539c7b7af66898f67b3acbc64892586cf9fe",
-    "coverage_json_sha256": "f02574e3a229d0bcaf9c1497e46d5b2ce424ddf5a9ac3f5f622584319f1dc461"
+    "coverage_json_sha256": "f02574e3a229d0bcaf9c1497e46d5b2ce424ddf5a9ac3f5f622584319f1dc461",
+    "witnessed_by_probe": true
   },
   "suite_strength": 1.0,
   "suite_strength_unverified": false,
@@ -88,8 +89,9 @@
     },
     "reference_run": {
       "exit_code": 0,
-      "seconds": 0.399,
-      "hang_counts_as_kill": true
+      "seconds": 0.39,
+      "hang_counts_as_kill": true,
+      "signal_counts_as_kill": true
     },
     "reference_after": {
       "exit_code": 0
@@ -100,7 +102,16 @@
       "files": [
         "calc.py"
       ],
-      "exit_code": 0
+      "exit_code": 0,
+      "witnessed": {
+        "calc.py": [
+          2,
+          6,
+          10,
+          14,
+          18
+        ]
+      }
     },
     "added_files": {},
     "mutants_needed": 5,
@@ -146,7 +157,7 @@
   },
   "discovery": null,
   "coverage_floor": 0.8,
-  "gate_version": "4.0.1",
+  "gate_version": "4.1.0",
   "policy": {
     "test_support": [],
     "triage": "none",

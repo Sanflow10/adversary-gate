@@ -11,8 +11,8 @@ Duas regras que este arquivo obedece, e que valem mais que o formato:
    release, e este projeto já sofreu com README dizendo uma coisa e pacote
    dizendo outra (ver [`docs/AUDITORIA_CONFRONTO_v2.0.2.md`](docs/AUDITORIA_CONFRONTO_v2.0.2.md)).
 
-Versions before 4.0.1 are unsupported, except 3.0.20, the last 3.x release
-(see 4.0.1); their sections below are history.
+Versions before 4.1.0 are unsupported, except 3.0.21, the last 3.x release
+(see 4.1.0); their sections below are history.
 
 Versions before 3.0.4 are no longer distributed: their tags, GitHub Releases
 and PyPI files were removed, so the routes the sections below name for them
@@ -33,7 +33,14 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
 
 ---
 
-## [Unreleased]
+## [4.1.0] — 2026-12-24
+
+Security fixes: patches that got `MERGE` on 4.0.1 without the evidence for it
+no longer do. 3.0.21 has the same security fixes for `@v3`. Some honest patches
+get `INCONCLUSIVE` where they got `MERGE`: one that changes a configuration or
+data file nothing is shown to read, removes code no test depends on, or changes
+a line only tests outside the claims run. A workflow on `--mutation-max 0`
+loses its diff coverage.
 
 ### Changed
 
