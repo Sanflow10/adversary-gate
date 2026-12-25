@@ -1,6 +1,6 @@
 {
-  "record_id": "8ba9c6b6e25b49579cd35fce25c5a3fe",
-  "ts": "2026-12-25T00:59:42.073785+00:00",
+  "record_id": "5b29ea63693a4c42a6d426908da3c53c",
+  "ts": "2026-12-25T18:07:30.246356+00:00",
   "kind": "decision",
   "decision": "block",
   "rounds_used": 4,
@@ -99,7 +99,7 @@
   },
   "discovery": null,
   "coverage_floor": 0.8,
-  "gate_version": "4.1.0",
+  "gate_version": "4.1.1",
   "policy": {
     "test_support": [],
     "triage": "none",

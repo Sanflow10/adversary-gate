@@ -1,4 +1,4 @@
-AdversaryGate v4.1.0 — demonstração ao vivo
+AdversaryGate v4.1.1 — demonstração ao vivo
 repositório: ag-310
 
   Três cenários. B e C são o mesmo patch: mesmo código, mesmos
@@ -8,8 +8,8 @@ repositório: ag-310
   CENÁRIO A — patch quebra o teste
 ==========================================================================
   $ adversary-gate \
-      --baseline /tmp/ag-demo-qbutfhxm/baseline
-      --patch /tmp/ag-demo-qbutfhxm/patch_broken
+      --baseline /tmp/ag-demo-i91uhlje/baseline
+      --patch /tmp/ag-demo-i91uhlje/patch_broken
       --test-path test_sum.py
       --test-id test_ops
       --coverage-source untrusted
@@ -27,8 +27,8 @@ repositório: ag-310
   CENÁRIO B — patch limpo, SEM evidência de cobertura
 ==========================================================================
   $ adversary-gate \
-      --baseline /tmp/ag-demo-qbutfhxm/baseline
-      --patch /tmp/ag-demo-qbutfhxm/patch_clean
+      --baseline /tmp/ag-demo-i91uhlje/baseline
+      --patch /tmp/ag-demo-i91uhlje/patch_clean
       --test-path test_sum.py
       --test-id test_ops
 
@@ -38,18 +38,18 @@ repositório: ag-310
     coverage    : None   (source=none)
     força suíte : 1.0   (limite inferior 0.7527, medida=True)
     suíte total : ran=True
-    tempo       : 7.5s
+    tempo       : 7.6s
 
 ==========================================================================
   CENÁRIO C — patch limpo, COM evidência de cobertura
 ==========================================================================
   $ adversary-gate \
-      --baseline /tmp/ag-demo-qbutfhxm/baseline
-      --patch /tmp/ag-demo-qbutfhxm/patch_clean
+      --baseline /tmp/ag-demo-i91uhlje/baseline
+      --patch /tmp/ag-demo-i91uhlje/patch_clean
       --test-path test_sum.py
       --test-id test_ops
-      --diff /tmp/ag-demo-qbutfhxm/change.diff
-      --coverage-json /tmp/ag-demo-qbutfhxm/coverage.json
+      --diff /tmp/ag-demo-i91uhlje/change.diff
+      --coverage-json /tmp/ag-demo-i91uhlje/coverage.json
 
     exit code   : 0
     decision    : merge
@@ -57,7 +57,7 @@ repositório: ag-310
     coverage    : 1.0   (source=computed)
     força suíte : 1.0   (limite inferior 0.7527, medida=True)
     suíte total : ran=True
-    tempo       : 7.6s
+    tempo       : 7.5s
 
 ==========================================================================
   ARTEFATO DE EVIDÊNCIA — cenário C (demo/out/evidence_c.json)
