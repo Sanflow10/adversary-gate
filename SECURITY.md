@@ -114,7 +114,7 @@ them produces a `MERGE` it should not:
   have to check what it does now, and nothing asks whether they miss what it
   did before. Read the diff of a condition.
 - **Code put back can fail for a reason the gate does not see.** A missing name
-  or import is told apart from a claim that noticed (4.1.1); a dictionary key or
+  or import is told apart from a claim that noticed (3.0.22); a dictionary key or
   a value that changed shape in the same patch is not.
 - **What a copy leaves behind is not judged.** Code copied to a new file is
   judged as new code: the gate does not compare it with the file it came from.

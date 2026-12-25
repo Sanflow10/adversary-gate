@@ -33,6 +33,48 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
 
 ---
 
+## [Unreleased]
+
+The fixes under 4.1.1, for workflows on `@v3`, with 3.0.21's defaults: they
+correct the way 3.0.21 judges code a patch removed. 3.0.21 said it was the last
+3.x release; leaving `@v3` on a known wrong `MERGE` is worse.
+
+### Fixed
+
+- **Code put back counts only when it runs as it did.** 3.0.21 puts removed
+  code back and asks a claim to notice. A claim could fail because the code put
+  back no longer had something the patch took away with it, and that counted as
+  noticed. The import it needs now comes back with it. When it still stops on a
+  missing name, or uses a definition the patch removed or gave other
+  parameters, the removal is `unjudged` and the answer is `INCONCLUSIVE`, with
+  the reason. `mutation.mutants` has `put_back` for each.
+- **Each function is compared with itself.** The removed lines were looked for
+  over the whole file, so the same lines elsewhere could stand for them. Code
+  the module runs is not compared with code inside a function either.
+- **Statements that share a line are compared one by one.**
+- **Code taken out into a function is asked about through the call.** When the
+  function it left now calls the one that holds it, the mutant takes the call
+  out (`<without>` in the reason), and a claim has to notice.
+- **A suite that cannot run says why.** Exit 2, 3 or 4 on both sides was always
+  blamed on memory. The reason and `execution.full_suite_error` now quote what
+  the test runner said on the baseline, such as `unrecognized arguments:
+  --cov`, and name memory only when the output does. The decision is the same.
+- **A changed `except` is listed.** No mutant breaks which errors it takes, and
+  `mutation.unmutated_lines` did not say so. With `--census-min-mutants` it also
+  let a change count as fully broken; now it does not.
+
+> **Before upgrading.** A patch that removes a function and the call to it
+> gets `INCONCLUSIVE` where 3.0.21 could answer `MERGE`, and so does one that
+> takes code out into a function no claim exercises.
+
+### Docs
+
+- SECURITY.md says that a condition changed on its own line is judged as a
+  change, not as a removal, and that `MERGE` says nothing of a check nobody
+  wrote.
+- HOW_IT_DECIDES.md said a changed `import` is listed in
+  `mutation.unmutated_lines`. It is not.
+
 ## [3.0.21] — 2026-12-24
 
 The security fixes under 4.1.0, for workflows on `@v3`, with 3.0.20's
