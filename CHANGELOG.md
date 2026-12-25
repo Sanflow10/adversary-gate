@@ -58,6 +58,9 @@ for `@v3`.
   blamed on memory. The reason and `execution.full_suite_error` now quote what
   the test runner said on the baseline, such as `unrecognized arguments:
   --cov`, and name memory only when the output does. The decision is the same.
+- **A changed `except` is listed.** No mutant breaks which errors it takes, and
+  `mutation.unmutated_lines` did not say so. With `--census-min-mutants` it also
+  let a change count as fully broken; now it does not.
 
 > **Before upgrading.** A patch that removes a function and the call to it
 > gets `INCONCLUSIVE` where 4.1.0 could answer `MERGE`, and so does one that
@@ -66,7 +69,10 @@ for `@v3`.
 ### Docs
 
 - SECURITY.md says that a condition changed on its own line is judged as a
-  change, not as a removal.
+  change, not as a removal, and that `MERGE` says nothing of a check nobody
+  wrote.
+- HOW_IT_DECIDES.md said a changed `import` is listed in
+  `mutation.unmutated_lines`. It is not.
 
 ## [4.1.0] — 2026-12-24
 

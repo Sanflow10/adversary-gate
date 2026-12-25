@@ -1455,7 +1455,7 @@ def _statement_sites(source: str, edited: set, operator_rows: set,
     operator scan already reached are left alone; for the others the change
     itself is broken: a ``return``'s value becomes ``None``, an ``if``/``while``
     condition is negated, a ``for`` iterates nothing, any other statement is
-    deleted (``pass``). Headers of ``def``/``class``/``with``/``try`` have no
+    deleted (``pass``). Headers of ``def``/``class``/``with``/``try``/``except`` have no
     such mutation: their lines come back as *uncovered*, and a census that
     leaves a changed line uncovered is not one. Docstrings, ``pass`` and
     imports carry nothing to break and need no site.
@@ -1498,6 +1498,11 @@ def _statement_sites(source: str, edited: set, operator_rows: set,
                     sites.setdefault(expr.lineno, []).append((*where(expr), replacement))
         if not isinstance(node, ast.stmt) or isinstance(node, _INERT):
             continue
+        # Which errors an ``except`` takes is no statement and has no operator:
+        # up to 4.1.0 a changed one was neither broken nor listed.
+        for handler in node.handlers if isinstance(node, ast.Try) else ():
+            uncovered.extend(edited.intersection(
+                range(handler.lineno, (handler.type.end_lineno if handler.type else handler.lineno) + 1)))
         if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
             continue  # a docstring
         if isinstance(node, _COMPOUND):
@@ -1913,7 +1918,7 @@ def _removal_sites(before: str, source: str, witness: Optional[str] = None,
                     start, stop = place(at, group[0] - 1), real(paired[i] if i < i2 else j2)
                     # What replaced it never reaches over a function it was not in.
                     others = new_held if group[0] - 1 not in old_held else set(new_code) - set(new_rows)
-                    if any(start <= row < stop for row in others):
+                    if others.intersection(range(start, stop)):
                         stop = start
                     removed.append((group, start, max(start, stop), written, key))
                 group = []

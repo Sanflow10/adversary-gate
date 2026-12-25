@@ -121,6 +121,10 @@ them produces a `MERGE` it should not:
   loader). A module that builds that name at run time, or runs the text through
   a library the gate does not know, is not caught. Look twice at a patch whose
   code opens a document the same patch changed.
+- **A check nobody wrote is not missed.** The gate judges the code a patch has.
+  A new function that should ask whether this user may see this record, and does
+  not, passes with a test of the allowed case. `MERGE` does not mean the access
+  rules are right: ask for a test in which the wrong user is refused.
 - **Removing a whole definition is not judged.** The gate asks whether the
   tests notice a removed statement. A function, class or method removed as a
   whole (other than a `__double_underscore__` one) is read as cleanup, even
