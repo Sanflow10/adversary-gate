@@ -131,6 +131,11 @@ class TestWhatIsPutBack(unittest.TestCase):
     def test_a_call_to_a_function_that_does_not_hold_the_check(self):
         after = "def log(user):\n    print(user)\n\n\ndef delete(user, item):\n    log(user)\n    return item\n"
         self.assertEqual([label for label, _ in _sites(AUTH, after)], ["<put back> if not user.admin:"])
+        # Called before too: a claim that misses the call may miss its old work, not the check.
+        log = "def log(user):\n    print(user)\n"
+        called = AUTH.replace("item):\n", "item):\n    log(user)\n")
+        after = log + GUARD + "\n\n" + called.replace(GUARD, "")
+        self.assertEqual([label for label, _ in _sites(log + "\n\n" + called, after)], ["<put back> if not user.admin:"])
 
     def test_an_import_for_a_check_that_reads_nothing_else(self):
         self.assertEqual(_target("from m import need\n\n\ndef f():\n    need()\n    return 1\n",
