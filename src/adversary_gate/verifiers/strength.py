@@ -1896,9 +1896,23 @@ def _removal_sites(before: str, source: str, witness: Optional[str] = None,
                 if i < i2:
                     at = paired[i] + 1
     lost_names = set(gone)
-    bound = {getattr(node, "id", getattr(node, "arg", getattr(node, "name", None)))
-             for node in (ast.walk(new_tree) if new_tree else ())
-             if not (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load))}
+
+    def bound(key: Optional[Tuple[str, int]]) -> set:
+        # What a line in that function can read: a name only another function
+        # sets is not there.
+        found: set = set()
+        queue: List[ast.AST] = [new_tree] if new_tree else []
+        for node in queue:  # grows while it is read
+            if isinstance(node, ast.Name):
+                found |= {node.id} if not isinstance(node.ctx, ast.Load) else set()
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                found |= {alias.asname or alias.name.split(".")[0] for alias in node.names}
+            else:
+                found |= {getattr(node, "arg", None), getattr(node, "name", None)}
+            if key is None or node is now[key] or not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                queue.extend(ast.iter_child_nodes(node))
+        return found
+
     sites: List[Tuple[Mutation, str, Optional[str]]] = []
     lines = source.split("\n")
     for number, (rows, at, end, written, key) in enumerate(removed):
@@ -1950,7 +1964,7 @@ def _removal_sites(before: str, source: str, witness: Optional[str] = None,
             if not _parses(target):
                 target = placed(block, instead)
             check = None
-            if names - own - given - bound - set(dir(builtins)):
+            if names - own - given - bound(key) - set(dir(builtins)):
                 check = "never"
         if reads & lost_names:
             check = "never"

@@ -86,6 +86,15 @@ class TestWhenAFailureCounts(unittest.TestCase):
         self.assertEqual(_sites("@gate\n" + before, before), [("<put back> @gate", "never")])
         self.assertEqual(_sites("@staticmethod\n" + before, before), [("<put back> @staticmethod", None)])
 
+    def test_a_header_that_reads_a_name_only_another_function_sets(self):
+        before = "def f(user):\n    level = user.level\n    if level < 3:\n        raise ValueError\n    return 1\n"
+        other = "\n\ndef g(user):\n    level = 1\n    return level\n"
+        for rename, check in ((True, "never"), (False, None)):
+            with self.subTest(rename=rename):
+                after = before.replace("    if level < 3:", "    if not isinstance(user, object):")
+                after = after.replace("level = user.level", "rank = user.level") if rename else after
+                self.assertEqual(_sites(before + other, after + other), [("<put back> if level < 3:", check)])
+
     def test_text_in_the_block_keeps_its_columns(self):
         before = 'def f(u):\n    q(u, """\na\n  b""")\n    return 1\n'
         (site, _, _), = strength._removal_sites(before, "def f(u):\n    return 1\n", "m.py")

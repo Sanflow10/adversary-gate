@@ -33,6 +33,36 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
 
 ---
 
+## [Unreleased]
+
+Security fixes to the way 4.1.0 judges code a patch removed. 3.0.22 has them
+for `@v3`.
+
+### Fixed
+
+- **Code put back counts only when it runs as it did.** 4.1.0 puts removed
+  code back and asks a claim to notice. A claim could fail because the code put
+  back no longer had something the patch took away with it, and that counted as
+  noticed. The import it needs now comes back with it. When it still stops on a
+  missing name, or uses a definition the patch removed or gave other
+  parameters, the removal is `unjudged` and the answer is `INCONCLUSIVE`, with
+  the reason. `mutation.mutants` has `put_back` for each.
+- **Each function is compared with itself.** The removed lines were looked for
+  over the whole file, so the same lines elsewhere could stand for them.
+- **Statements that share a line are compared one by one.**
+- **Code taken out into a function is asked about through the call.** When the
+  function it left now calls the one that holds it, the mutant takes the call
+  out (`<without>` in the reason), and a claim has to notice.
+
+> **Before upgrading.** A patch that removes a function and the call to it
+> gets `INCONCLUSIVE` where 4.1.0 could answer `MERGE`, and so does one that
+> takes code out into a function no claim exercises.
+
+### Docs
+
+- SECURITY.md says that a condition changed on its own line is judged as a
+  change, not as a removal.
+
 ## [4.1.0] — 2026-12-24
 
 Security fixes: patches that got `MERGE` on 4.0.1 without the evidence for it
