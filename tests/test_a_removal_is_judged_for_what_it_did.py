@@ -144,7 +144,66 @@ class TestWhatIsPutBack(unittest.TestCase):
     def test_a_check_moved_into_a_function_it_calls_is_asked_through_the_call(self):
         after = "def _check(user):\n" + GUARD + "\n\ndef delete(user, item):\n    _check(user)\n    return item\n"
         self.assertEqual(_sites(AUTH, after), [("<without> _check(user)", None)])
-        self.assertEqual(_target(AUTH, after), [after.replace("    _check(user)\n", "    pass\n")])
+        self.assertEqual(_target(AUTH, after), [after.replace("    _check(user)\n", "    None\n")])
+
+    def test_a_check_taken_out_of_a_function_inside_another(self):
+        inner = GUARD.replace("    if", "        if").replace("        raise", "            raise")
+        for holder, end in (("def create(app):\n", "    return app\n"), ("if FAST:\n", "")):
+            with self.subTest(holder=holder):
+                after = (holder + "    def delete(user, item):\n        return item\n\n"
+                         "    def archive(user, item):\n" + inner + "        return [item]\n" + end)
+                before = holder + "    def delete(user, item):\n" + inner + "        return item\n" + end
+                self.assertEqual(_target(before, after),
+                                 [after.replace("delete(user, item):\n", "delete(user, item):\n" + inner)])
+
+    def test_code_around_a_function_inside_another_goes_back_where_it_was(self):
+        nested = "    @wraps(f)\n    def run(x):\n        return f(x)\n"
+        before = "def deco(f):\n    check(f)\n" + nested + "    log(f)\n    return run\n"
+        after = "def deco(f):\n" + nested + "    return run\n"
+        self.assertEqual(_target(before, after),
+                         [after.replace("(f):\n    @", "(f):\n    check(f)\n    @"),
+                          after.replace("    return run", "    log(f)\n    return run")])
+        ends = "def deco(f):\n    use(f)\n" + nested
+        self.assertEqual(_target(ends + "    log(f)\n\n\nX = 1\n", ends + "\n\nX = 1\n"),
+                         [ends + "    log(f)\n\n\nX = 1\n"])
+        first = "def deco(f):\n    @wraps(f)\n    def run(x):\n        return f(x)\n    return run\n"
+        self.assertEqual(_target(first, first.replace("    @wraps(f)\n", "")), [first])
+
+    def test_functions_of_one_name_are_told_apart_by_their_decorators(self):
+        load = "def load(path):\n    check(path)\n    return path\n"
+        stubs = "@overload\ndef load(path: str): ...\n@overload\ndef load(path: bytes): ...\n"
+        self.assertEqual(_sites(load, stubs + load), [])
+        pair = ("class C:\n    @property\n    def x(self):\n        return self._x\n\n"
+                "    @x.setter\n    def x(self, v):\n        check(v)\n        self._x = v\n")
+        self.assertEqual(_target(pair, pair.replace("        check(v)\n", "")), [pair])
+        worn = "@login\n" + AUTH
+        after = BARE + "\n\ndef archive(user, item):\n" + GUARD + "    return [item]\n"
+        self.assertEqual([label for label, _ in _sites(worn, after)],
+                         ["<put back> @login", "<put back> if not user.admin:"])
+
+    def test_a_check_called_after_what_it_guarded_is_put_back(self):
+        before = "def delete(user, item):\n" + GUARD + "    drop(item)\n    return item\n"
+        after = ("def _check(user):\n" + GUARD
+                 + "\n\ndef delete(user, item):\n    drop(item)\n    _check(user)\n    return item\n")
+        self.assertEqual([label for label, _ in _sites(before, after)], ["<put back> if not user.admin:"])
+
+    def test_code_taken_out_into_a_function_that_answers(self):
+        before = "def bill(items, rate):\n    total = sum(items)\n    total = total * rate\n    return total\n"
+        held = before.replace("bill", "_total") + "\n\n"
+        for start, body, left in (
+            ("", "return _total(items, rate)", "return None"),
+            ("", "é = [0, 'é', _total(\n        items, rate)]\n    return é", "é = [0, 'é', None]\n    return é"),
+            ("async ", "return await _total(items, rate)", "return None"),
+        ):
+            with self.subTest(body=body):
+                head = start + held + start + "def bill(items, rate):\n    "
+                self.assertEqual(_target(start + before, head + body + "\n"), [head + left + "\n"])
+        # The line that became the call is not in the function after the check.
+        swapped = ("def drop_it(user, item):\n    drop(item)\n" + GUARD
+                   + "\n\ndef delete(user, item):\n    drop_it(user, item)\n    return item\n")
+        self.assertEqual([label for label, _ in _sites(
+            "def delete(user, item):\n" + GUARD + "    drop(item)\n    return item\n", swapped)],
+            ["<put back> if not user.admin:"])
 
 
 class TestWhenAFailureCounts(unittest.TestCase):
@@ -233,6 +292,14 @@ class TestWhenAFailureCounts(unittest.TestCase):
                   "    elif need(u):\n        return 2\n    return 3\n")
         after = "def f(u):\n    if u:\n        return 1\n    return 3\n"
         self.assertEqual(_target(before, after), [before.split("\n\n\n")[1]])
+
+    def test_a_header_in_a_function_inside_another_reads_what_the_outer_one_sets(self):
+        before = ("def outer(user):\n    level = user.level\n\n    def f(x):\n        if level < 3:\n"
+                  "            raise ValueError\n        return x\n    return f\n")
+        after = before.replace("if level < 3:", "while not isinstance(x, object):")
+        self.assertEqual(_sites(before, after), [("<put back> if level < 3:", None)])
+        renamed = after.replace("    level = user.level\n", "    rank = user.level\n")
+        self.assertEqual(_sites(before, renamed)[-1], ("<put back> if level < 3:", "never"))
 
     def test_text_in_the_block_keeps_its_columns(self):
         before = 'def f(u):\n    q(u, """\na\n  b""")\n    return 1\n'
