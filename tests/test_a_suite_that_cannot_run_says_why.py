@@ -1,23 +1,60 @@
-"""A suite that cannot run on either side is reported with what stopped it (4.1.1)."""
+"""A suite that cannot run on either side is reported with what stopped it (3.0.22)."""
 
 from __future__ import annotations
 
+import argparse
+import contextlib
+import difflib
+import io
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-sys.path.insert(0, str(ROOT / "tests"))
 
 from adversary_gate import cli  # noqa: E402
-from adversary_gate.cli import EXIT_INCONCLUSIVE  # noqa: E402
+from adversary_gate.cli import EXIT_INCONCLUSIVE, main  # noqa: E402
 from adversary_gate.core.gate import Decision  # noqa: E402
+from adversary_gate.core.types import Outcome  # noqa: E402
 from adversary_gate.sandbox.runner import SandboxResult  # noqa: E402
-from test_answer_pieces import ARGS, HELD  # noqa: E402
-from test_suite_red_on_both_sides import BROKEN, OLD, _gate, _little  # noqa: E402
 
+ARGS = argparse.Namespace(
+    suite_strength_floor=0.75, strength_confidence=0.80, coverage_floor=0.80, diff=None,
+    coverage_json=None, full_suite_cpu_seconds=60, full_suite_timeout=900, full_suite_memory=4096)
+HELD = [mock.Mock(outcome=Outcome.VERIFIED)]
+CALC = "def price(n):\n    return n\n"
+MORE = "def price(n, count=1):\n    return n * count\n"
+OLD = "from pkg.calc import price\n\n\ndef test_price():\n    assert price(3) == 3\n"
+NEW = "from pkg.calc import price\n\n\ndef test_bulk():\n    assert price(3, 2) == 6\n"
 USAGE = "ERROR: usage: python -m pytest [options]\npython -m pytest: error: unrecognized arguments: --cov=parse\n"
+
+
+def _gate(extra: dict, *flags: str, extra_patch=None):
+    base = {"pkg/__init__.py": "", "pkg/calc.py": CALC, "tests/test_calc.py": OLD, **extra}
+    patch = {**base, "pkg/calc.py": MORE, "tests/test_new.py": NEW, **(extra_patch or {})}
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        for side, tree in (("baseline", base), ("patch", patch)):
+            for rel, text in tree.items():
+                (root / side / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / side / rel).write_text(text)
+        (root / "change.diff").write_text("".join(
+            "".join(difflib.unified_diff(base.get(rel, "").splitlines(True), text.splitlines(True),
+                                         f"a/{rel}" if rel in base else "/dev/null", f"b/{rel}"))
+            for rel, text in patch.items() if base.get(rel) != text))
+        (root / "cov.json").write_text(json.dumps({"files": {
+            rel: {"executed_lines": list(range(1, text.count("\n") + 1))} for rel, text in patch.items()}}))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = main(["--baseline", str(root / "baseline"), "--patch", str(root / "patch"),
+                         "--diff", str(root / "change.diff"), "--coverage-json", str(root / "cov.json"),
+                         "--full-suite-path", "tests", "--claim", "tests/test_new.py::test_bulk",
+                         "--mutation-max", "0", *flags])
+    return code, json.loads(out.getvalue())
 
 
 def _reason(error: str) -> str:
@@ -60,16 +97,15 @@ class TestWhatStoppedIt(unittest.TestCase):
             self.assertEqual(_step(error)["action"], "raise_limit")
 
     def test_an_option_the_project_asks_for_and_nothing_provides(self):
-        ini = {"pytest.ini": "[pytest]\naddopts = --not-an-option-here\n", "tests/test_calc.py": OLD}
-        code, payload = _gate(BROKEN, "--mutation-max", "0", extra_base=ini)
+        code, payload = _gate({"pytest.ini": "[pytest]\naddopts = --not-an-option-here\n"})
         self.assertEqual(code, EXIT_INCONCLUSIVE, payload["reason"])
         self.assertIn("unrecognized arguments: --not-an-option-here", payload["reason"])
         self.assertNotIn("memory", payload["reason"])
 
     def test_the_answer_quotes_the_baseline_and_never_the_patch(self):
-        code, payload = _little("--mutation-max", "0", "--full-suite-command", "cat pkg/said.txt; exit 4",
-                                extra_base={"pkg/said.txt": "run: error: said by the baseline\n"},
-                                extra_patch={"pkg/said.txt": "run: error: said by the patch\n"})
+        code, payload = _gate({"pkg/said.txt": "run: error: said by the baseline\n"},
+                              "--full-suite-command", "cat pkg/said.txt; exit 4",
+                              extra_patch={"pkg/said.txt": "run: error: said by the patch\n"})
         self.assertEqual(code, EXIT_INCONCLUSIVE, payload["reason"])
         self.assertEqual(payload["execution"]["full_suite_error"], "said by the baseline")
         self.assertNotIn("said by the patch", str(payload))
