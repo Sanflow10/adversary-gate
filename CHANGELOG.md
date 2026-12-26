@@ -35,6 +35,12 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
 
 ## [Unreleased]
 
+### Added
+
+- **Weaker rules are said in the answer.** A `MERGE` given with a lower floor,
+  without the sandbox or without the full suite names each option and its
+  default, and `weakened_rules` lists them in every answer.
+
 ### Changed
 
 - **Text nothing runs is not a line a test missed.** Every docstring line a
@@ -52,7 +58,8 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
   nothing a test calls by name, so a library that exported a new function got
   `INCONCLUSIVE`. The names are in `mutation.exported_names_added`. A name taken
   out of the list, a new list, or a module that uses its `__all__` for anything
-  else is judged as before.
+  else is judged as before, and so is a name that `import *` would put over one
+  another file already has.
 - **A test added beside the others is an addition.** Only a test appended at
   the end of an existing file was taken for one; in the middle, or in a class
   already there, it read as "rewrote or deleted tests the baseline shipped" and
@@ -74,6 +81,19 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
   the claims if it passes; a mutant they pass on has survived
   (`first_exit_code` keeps the first answer). A kill costs one more run of one
   test.
+- **A change no test notices is not paid for by others.** When undoing what the
+  patch changed in an operator broke no test, that mutant counted as one
+  survivor among many, so `x > 0` made `x >= 0`, with zero never tried, could
+  merge beside enough tested code. So could a changed number (`TTL = 60` made
+  `TTL = 6000`), which had no mutant at all. Both are blind spots now, and the
+  answer is `INCONCLUSIVE` whatever the ratio. A `MERGE` with a survivor names it.
+- **An import that gives a name something else has to be noticed.** `from perm
+  import strict as check` made `lax as check` is covered, has no operator, and
+  could merge. The import the baseline had is put back, unless the code only
+  moved or its module is gone.
+- **A document the program reads is not only a document.** A changed `.md`,
+  `.rst` or `LICENSE` was passed over even when a module opens it, as a prompt
+  or a list of rules. Named by a product module, it goes to a person.
 - **A process stopped from outside is not a kill.** A test run ended by
   `SIGKILL`, as Linux does when memory runs out, was counted like one that hit
   `--cpu-seconds`. It is run again, and never counts if it is stopped again.

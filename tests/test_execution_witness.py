@@ -153,8 +153,9 @@ class TestTheWitness(unittest.TestCase):
                 (root / side / "test_calc.py").write_text(
                     "from calc import fee, net\n\n\ndef test_two():\n"
                     "    assert fee(10, 2) == 10\n    assert net(10, 2) == 4\n")
-            # Three lines need three mutants: one fewer stops before any run.
-            _, detail = measure_mutation_score(root / "baseline", root / "patch", "test_calc.py", max_mutants=3)
+            # Three lines need two mutants each, the number before and an operator:
+            # one fewer stops before any run.
+            _, detail = measure_mutation_score(root / "baseline", root / "patch", "test_calc.py", max_mutants=6)
         self.assertEqual(detail["canary"]["witnessed"], {"calc.py": [6, 10]})
         self.assertEqual(detail["canary"]["files"], ["calc.py"])
 

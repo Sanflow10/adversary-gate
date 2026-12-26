@@ -3,9 +3,11 @@
 
 """``try:`` and a name added to ``__all__`` hold nothing a mutant could break."""
 
+import tempfile
 import unittest
+from pathlib import Path
 
-from adversary_gate.verifiers.strength import _export_rows, _statement_sites
+from adversary_gate.verifiers.strength import _export_reaches, _export_rows, _statement_sites
 
 
 class ATryHeader(unittest.TestCase):
@@ -39,6 +41,52 @@ class AnExportedName(unittest.TestCase):
         ):
             with self.subTest(name):
                 self.assertEqual(_export_rows(old, new), expected)
+
+
+class ANameAddedToAll(unittest.TestCase):
+    """What ``helpers`` newly exports can take the place of a name somewhere else."""
+
+    def _reaches(self, files):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, text in {"pkg/helpers.py": "__all__ = ['fmt', 'allowed']\n\n\ndef allowed(u):\n    return True\n",
+                               **files}.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text)
+            return _export_reaches(root, "pkg/helpers.py", ["allowed"])
+
+    def test_a_file_that_already_has_the_name(self):
+        star = "from pkg.helpers import *\n"
+        for name, files in (
+            ("a function above", {"pkg/view.py": "def allowed(u):\n    return u == 1\n\n\n" + star}),
+            ("one imported", {"pkg/view.py": "from pkg.auth import allowed\n" + star}),
+            ("one renamed", {"pkg/view.py": "from pkg.auth import check as allowed\n" + star}),
+            ("one only used", {"pkg/view.py": star + "print(allowed(1))\n"}),
+            ("inside a try", {"pkg/view.py": "try:\n    " + star + "except ImportError:\n    allowed = None\n"}),
+            ("two stars, both give it", {"pkg/view.py": "from pkg.auth import *\n" + star,
+                                         "pkg/auth.py": "def allowed(u):\n    return u == 1\n"}),
+            ("two stars, a value", {"pkg/view.py": "from pkg.auth import *\n" + star, "pkg/auth.py": "allowed = {1}\n"}),
+            ("a registry", {"pkg/api.py": "from pkg import helpers\nfor n in helpers.__all__:\n    offer(n)\n"}),
+            ("a registry by text", {"pkg/api.py": "offer(getattr(mod, '__all__'))\n"}),
+            ("a file nobody can read", {"pkg/view.py": star + "print 1\n"}),
+        ):
+            with self.subTest(name):
+                self.assertTrue(self._reaches(files))
+
+    def test_a_file_that_only_passes_it_on(self):
+        star = "from .helpers import *\n"
+        for name, files in (
+            ("nobody", {}),
+            ("a package that gives everything", {"pkg/__init__.py": star}),
+            ("two stars, two sets of names", {"pkg/__init__.py": star + "from .more import *\n",
+                                              "pkg/more.py": "def other():\n    pass\n"}),
+            ("a list made of lists", {"pkg/__init__.py": "from . import helpers\n__all__ = ['x']\n"
+                                                         "__all__ += helpers.__all__\n"}),
+            ("the name in a file with no star", {"pkg/view.py": "def allowed(u):\n    return 2 * u\n"}),
+            ("a hidden folder", {".venv/lib/x.py": "def allowed(u):\n    pass\n\n\nfrom pkg.helpers import *\n"}),
+        ):
+            with self.subTest(name):
+                self.assertFalse(self._reaches(files))
 
 
 if __name__ == "__main__":

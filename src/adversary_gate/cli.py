@@ -547,6 +547,12 @@ def _reason(decision, verdicts, decisive, full_codes, args, *, coverage_ratio=No
                 f"below the {args.suite_strength_floor:.2f} floor{tally}{small}"
             )
     if decisive is not None:
+        missed = (mutation or {}).get("survivors") or []
+        if decision is Decision.MERGE and missed:
+            # Within what the floor allows, and still worth a look (4.2.0).
+            return (f"{decisive.reason}; {len(missed)} mutant(s) no claim noticed, within the floor: "
+                    + ", ".join(str(where) for where in missed[:5])
+                    + (f" (+{len(missed) - 5} more)" if len(missed) > 5 else ""))
         return decisive.reason
     return (
         "no claim to verify: discovery found no test that executed a "
@@ -938,6 +944,23 @@ EVIDENCE_OPTIONS = (
     "criterion_id", "criterion", "rationale", "changed_path", "coverage_ratio", "diff",
     "coverage_json", "rounds_used", "evidence_log", "model", "commit", "report",
 )
+
+
+def _weakened(args: argparse.Namespace) -> List[str]:
+    """The options set below what the gate asks by default, each with its value and the default (4.2.0)."""
+    usual = build_parser()
+    found = [f"--{name.replace('_', '-')} {getattr(args, name)} (default {usual.get_default(name)})"
+             for name in ("coverage_floor", "suite_strength_floor", "strength_confidence")
+             if getattr(args, name) < usual.get_default(name)]
+    if args.sandbox != usual.get_default("sandbox"):
+        found.append(f"--sandbox {args.sandbox} (default {usual.get_default('sandbox')})")
+    if not args.full_suite_path and not args.full_suite_command:
+        found.append("the full suite is off")
+    if args.census_min_mutants:
+        found.append(f"--census-min-mutants {args.census_min_mutants} (default off)")
+    if args.mutation_workers > 1:
+        found.append(f"--mutation-workers {args.mutation_workers} (default 1)")
+    return found
 
 
 def _policy(args: argparse.Namespace) -> Dict[str, Any]:
@@ -2463,6 +2486,9 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
             suite_compared=suite_compared, not_compared=execution.get("full_suite_not_compared"),
             suite_error=execution.get("full_suite_error", ""),
         )
+        weakened = _weakened(args)
+        if decision is Decision.MERGE and weakened:
+            reason += "; under weaker rules than the default: " + ", ".join(weakened)
         steps = _next_steps(decision, verdicts, full_codes, args,
                             coverage_ratio=coverage_ratio, mutation=mutation_detail,
                             suite_compared=suite_compared,
@@ -2503,6 +2529,7 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
             "gate_version": __version__,
             "policy": policy,
             "policy_sha256": policy_sha256,
+            "weakened_rules": weakened,
         }
         if discovery is not None:
             payload["discovery"] = discovery

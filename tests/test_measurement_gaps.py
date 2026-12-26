@@ -410,7 +410,7 @@ class TestStillbornMutantsAreSaid(unittest.TestCase):
     def test_the_reason_names_the_stillborn(self):
         base = {"calc.py": "LIMIT = 1\n\n\ndef add(a, b):\n    return a - b\n",
                 "test_calc.py": ("from calc import LIMIT, add\n\n\ndef test_add():\n"
-                                 "    assert add(2, 3) == 5\n    assert LIMIT\n")}
+                                 "    assert add(2, 3) == 5\n    assert LIMIT == 2\n")}
         patch = {"calc.py": "LIMIT = 2\n\n\ndef add(a, b):\n    return a + b\n"}
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

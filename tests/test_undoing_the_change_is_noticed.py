@@ -1,0 +1,269 @@
+"""A survivor that undoes what the patch changed is not paid for by other kills (4.2.0)."""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_measurement_gaps import _cli_tree  # noqa: E402
+
+from adversary_gate.verifiers.strength import (  # noqa: E402
+    _apply, _import_sites, _line_before, _read_by_the_product, _shape, _undoes, _value_sites)
+
+SHIP = "def ship(x, y=5):\n    if x > 0:\n        return 'paid'\n    return 'free'\n"
+OLD_TEST = "from ship import ship\n\n\ndef test_ship():\n    assert ship(5) == 'paid'\n    assert ship(-5) == 'free'\n"
+
+
+#: Operators every one of which the claim below tells apart.
+MIX = ("def mix(a, b, c):\n    x = a * b\n    x = x + c\n    x = x - a\n    x = x * c\n    x = x + b\n"
+       "    x = x - c\n    x = x * a\n    x = x + a\n    x = x * b\n    x = x - b\n    x = x * c\n"
+       "    x = x + c\n    x = x - a\n    return x\n")
+_SPACE: dict = {}
+exec(MIX, _SPACE)  # noqa: S102 -- the constant above
+CLAIM = ("from mix import mix\nfrom ship import ship\n\n\ndef test_new():\n    assert ship(5) == 'paid'\n"
+         "    assert ship(-5) == 'free'\n"
+         + "".join(f"    assert mix{t} == {_SPACE['mix'](*t)}\n" for t in ((2, 3, 5), (7, 11, 13), (3, 1, 4))))
+
+
+class TestUndoingTheChangeIsNoticed(unittest.TestCase):
+    def _run(self, ship, claim=CLAIM, extra=""):
+        with tempfile.TemporaryDirectory() as directory:
+            _, payload = _cli_tree(
+                Path(directory), {"ship.py": SHIP, "test_ship.py": OLD_TEST},
+                {"ship.py": ship, "mix.py": MIX + extra, "test_new.py": claim}, ["test_new.py::test_new"])
+        return payload
+
+    def test_a_boundary_moved_and_never_tried_is_not_merged(self):
+        payload = self._run(SHIP.replace("x > 0", "x >= 0"))
+        self.assertEqual(payload["decision"], "inconclusive", payload["reason"])
+        self.assertIn("undoing it changed nothing (ship.py:2 -> >)", payload["reason"])
+        self.assertEqual(payload["mutation"]["blind_spots"], ["ship.py:2 -> >"])
+        self.assertTrue(payload["mutation"]["interval"][0] >= 0.75, payload["mutation"]["interval"])
+        self.assertIn({"action": "kill_mutant", "file": "ship.py", "line": 2, "mutation": ">",
+                       "why": "this change to the patched line went unnoticed by every claim"},
+                      payload["next_steps"])
+
+    def test_the_boundary_tried_is_merged(self):
+        payload = self._run(SHIP.replace("x > 0", "x >= 0"), CLAIM + "    assert ship(0) == 'paid'\n")
+        self.assertEqual(payload["decision"], "merge", payload["reason"])
+        self.assertNotIn("no claim noticed", payload["reason"])
+
+    def test_a_survivor_that_undoes_nothing_is_merged_and_named(self):
+        # New code: there is no old line this mutant could give back.
+        extra = "\n\ndef cap(n):\n    return 1 if n > 9 else 0\n"
+        payload = self._run(SHIP, CLAIM.replace("import mix\n", "import cap, mix\n")
+                            + "    assert cap(50) == 1\n    assert cap(1) == 0\n", extra)
+        self.assertEqual(payload["decision"], "merge", payload["reason"])
+        self.assertIn("; 1 mutant(s) no claim noticed, within the floor: mix.py:19", payload["reason"])
+
+
+    TOKEN = ("TTL = 60\n\n\ndef lock(now, ttl=30):\n    return now + ttl\n\n\n"
+             "def session(now):\n    return now + TTL\n")
+
+    def _token(self, old, new, more=""):
+        claim = CLAIM.replace("def test_new", "from token_ import lock, session\n\n\ndef test_new").replace(
+            "from ship import ship\n", "").replace("    assert ship(5) == 'paid'\n    assert ship(-5) == 'free'\n", "")
+        with tempfile.TemporaryDirectory() as directory:
+            _, payload = _cli_tree(
+                Path(directory), {"token_.py": self.TOKEN, "test_token.py":
+                                  "from token_ import session\n\n\ndef test_token():\n    assert session(1) > 1\n"},
+                {"token_.py": self.TOKEN.replace(old, new), "mix.py": MIX,
+                 "test_new.py": claim + "    assert lock(1) > 1\n    assert session(1) > 1\n" + more},
+                ["test_new.py::test_new"])
+        return payload
+
+    def test_a_number_nobody_checks_is_not_merged(self):
+        for old, new, spot in (("TTL = 60", "TTL = 6000", "token_.py:1 -> 60"),
+                               ("ttl=30", "ttl=3000", "token_.py:4 -> 30")):
+            with self.subTest(old):
+                payload = self._token(old, new)
+                self.assertEqual(payload["decision"], "inconclusive", payload["reason"])
+                self.assertIn(f"undoing it changed nothing ({spot})", payload["reason"])
+
+    def test_a_number_a_claim_checks_is_merged(self):
+        payload = self._token("TTL = 60", "TTL = 6000", "    assert session(1) == 6001\n")
+        self.assertEqual(payload["decision"], "merge", payload["reason"])
+        back = [m for m in payload["mutation"]["mutants"] if m.get("undoes_change")]
+        self.assertEqual([(m["line"], m["replaces"], m["kind"], m["result"]) for m in back],
+                         [(1, "60", "statement", "killed")])
+
+
+#: Three quotes.
+Q = "'" * 3
+
+
+class TestWhichValuesArePutBack(unittest.TestCase):
+    def test_a_line_that_changed_only_its_values(self):
+        for name, before, after, expected in (
+            ("a number", "x = 60\n", "x = 6000\n", ["x = 60"]),
+            ("two numbers", "f(1, a, 2)\n", "f(10, a, 20)\n", ["f(1, a, 2)"]),
+            ("one of two", "f(1, a, 2)\n", "f(1, a, 20)\n", ["f(1, a, 2)"]),
+            ("a flag", "f(verify=True)\n", "f(verify=False)\n", ["f(verify=True)"]),
+            ("a None", "x = None\n", "x = 0\n", ["x = None"]),
+            ("a compared string", "if r == 'admin': pass\n", "if r == 'user': pass\n", ["if r == 'admin': pass"]),
+            ("a string looked up", "ok = r in ('a', 'b')\n", "ok = r in ('a', 'c')\n", ["ok = r in ('a', 'b')"]),
+            ("a comment beside it", "x = 60  # s\n", "x = 61  # ms\n", ["x = 60  # ms"]),
+            ("the nearest line", "x = 1\ny = 0\nz = 0\nx = 2\n", "y = 0\nz = 0\nx = 3\n", ["x = 2"]),
+            ("a message", "raise E('no')\n", "raise E('never')\n", []),
+            ("a string in a loop", "for a in 'xy': pass\n", "for a in 'xz': pass\n", []),
+            ("a comment", "x = 60  # 1\n", "x = 60  # 2\n", []),
+            ("a docstring", "def f():\n    '1'\n", "def f():\n    '2'\n", []),
+            ("a name too", "x = 60\n", "y = 6000\n", []),
+            ("a name for a number", "x = 60\n", "x = TTL\n", []),
+            ("another operator too", "x = a + 1\n", "x = a - 2\n", ["x = a + 1"]),
+            ("a sum for a number", "x = 60\n", "x = 60 * 60\n", ["x = 60"]),
+            ("a number for a sum", "x = f(60 * 60, a)\n", "x = f(60, a)\n", ["x = f(60 * 60, a)"]),
+            ("a negative one", "if x > 0: pass\n", "if x > -1: pass\n", ["if x > 0: pass"]),
+            ("the same number", "x = 3600\n", "x = 60 * 60\n", []),
+            ("only brackets", "x = (60)\n", "x = 60\n", []),
+            ("no number at all", "x = 1\n", "x = 1 / 0\n", ["x = 1"]),
+            ("a name in the sum", "x = 60\n", "x = 60 * n\n", []),
+            ("an argument more", "f(1)\n", "f(1, 2)\n", []),
+            ("a number of its own", "60\n", "61 * 2\n", []),
+            ("a line still there", "x = 1\nx = 2\n", "x = 1\nx = 2\nx = 3\n", []),
+            ("a string over two lines", "x = r == " + Q + "a\nb" + Q + "\n", "x = r == " + Q + "a\nc" + Q + "\n", []),
+            ("code that does not parse", "x = (\n", "x = 2\n", []),
+        ):
+            with self.subTest(name):
+                rows = range(1, after.count("\n") + 1)
+                lines = after.split("\n")
+                self.assertEqual([_apply(lines, *site)[site[0][0] - 1]
+                                  for site in _value_sites(before, after, rows)], expected)
+
+    def test_only_the_rows_the_patch_wrote(self):
+        self.assertEqual(_value_sites("x = 1\n", "x = 2\n", ()), [])
+
+
+PERM = "def strict(u):\n    return u == 1\n\n\ndef lax(u):\n    return True\n"
+
+
+class TestWhichImportsArePutBack(unittest.TestCase):
+    def _sites(self, before, after, files=(), gone=()):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for side, text in (("b", before), ("p", after)):
+                tree = {"pkg/__init__.py": "", "pkg/perm.py": PERM, "pkg/view.py": text}
+                if side == "p":
+                    tree.update(files)
+                for name in tree:
+                    if side == "p" and name in gone:
+                        continue
+                    (root / side / name).parent.mkdir(parents=True, exist_ok=True)
+                    (root / side / name).write_text(tree[name])
+            rows = {n for n, line in enumerate(after.split("\n"), 1) if line not in before.split("\n")}
+            lines = after.split("\n")
+            return ["\n".join(_apply(lines, *site)).strip()
+                    for site in _import_sites(before, after, "pkg/view.py", root / "b", root / "p", rows)]
+
+    def test_a_name_that_now_means_something_else(self):
+        old = "from pkg.perm import strict as check\n"
+        other = {"pkg/perm2.py": "def strict(u):\n    return True\n"}
+        self.assertEqual(self._sites(old, "from pkg.perm import lax as check\n"),
+                         ["from pkg.perm import lax as check; from pkg.perm import strict as check"])
+        self.assertEqual(self._sites(old, old + "from pkg.perm import lax as check\n"),
+                         [old + "from pkg.perm import lax as check; from pkg.perm import strict as check"])
+        self.assertEqual(self._sites("from .perm import strict\n", "from .perm2 import strict\n", other),
+                         ["from .perm2 import strict; from .perm import strict"])
+        self.assertEqual(self._sites("from secrets import choice\n", "from random import choice\n"),
+                         ["from random import choice; from secrets import choice"])
+        self.assertEqual(self._sites("import pkg.perm as p\n", "import pkg.perm2 as p\n", other),
+                         ["import pkg.perm2 as p; import pkg.perm as p"])
+        self.assertEqual(self._sites("from pkg import perm\n", "from pkg import perm2 as perm\n", other),
+                         ["from pkg import perm2 as perm; from pkg import perm"])
+        self.assertEqual(self._sites("from pkg.perm import (\n    strict,\n)\n",
+                                     "from pkg.perm2 import (\n    strict,\n)\n", other),
+                         ["from pkg.perm2 import (\n    strict,\n); from pkg.perm import strict"])
+
+    def test_an_import_over_a_function_that_stays(self):
+        own = "def check(u):\n    return u == 1\n\n\n"
+        self.assertEqual(self._sites(own, own + "from pkg.perm import lax as check\n"), [own + "pass"])
+        self.assertEqual(self._sites(own, own + "from pkg.perm import lax as check, strict\n"),
+                         [own + "from pkg.perm import strict"])
+
+    def test_the_same_thing_from_another_place_is_not_asked(self):
+        moved = {"pkg/core.py": PERM}
+        for name, before, after, files, gone in (
+            ("moved, and still there", "from pkg.perm import strict\n", "from pkg.core import strict\n", moved, ()),
+            ("moved, and passed on", "from pkg.perm import strict\n", "from pkg.core import strict\n",
+             {**moved, "pkg/perm.py": "from pkg.core import strict\n"}, ()),
+            ("moved, the old one gone", "from pkg.perm import strict\n", "from pkg.core import strict\n",
+             moved, ("pkg/perm.py",)),
+            ("the old name gone", "from pkg.perm import strict\n", "from pkg.core import lax as strict\n",
+             {**moved, "pkg/perm.py": "x = 1\n"}, ()),
+            ("typing", "from typing import Iterable\n", "from collections.abc import Iterable\n", {}, ()),
+            ("a new name", "x = 1\n", "import math as m\nx = 1\n", {}, ()),
+            ("another order", "import json as j\nimport math as m\n", "import math as m\nimport json as j\n", {}, ()),
+            ("a function moved out", "def check(u):\n    return u == 1\n", "from pkg.perm import strict as check\n", {}, ()),
+            ("no Python", "import json as j\n", "import (\n", {}, ()),
+        ):
+            with self.subTest(name):
+                self.assertEqual(self._sites(before, after, files, gone), [])
+
+
+class TestADocumentTheProductReads(unittest.TestCase):
+    def _read(self, code, rel="pkg/agent.md", module="pkg/bot.py"):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / module).parent.mkdir(parents=True, exist_ok=True)
+            (root / module).write_text(code)
+            return bool(_read_by_the_product(root, [rel, "pkg/other.py"]))
+
+    def test_a_file_name_in_the_code(self):
+        for code in ("open('agent.md')\n", "open('pkg/agent.md')\n", "P = root / 'agent.md'\n",
+                     "def load(role):\n    return open(f'{role}.md')\n", "list(root.glob('*.md'))\n",
+                     "list(root.glob('**/*.md'))\n"):
+            with self.subTest(code):
+                self.assertTrue(self._read(code))
+
+    def test_anything_else(self):
+        for name, args in {
+            "a sentence": ("raise E('see agent.md for help')\n",),
+            "a docstring": (Q + "Uses agent.md." + Q + "\n",),
+            "another file": ("open('user_agent.md')\n",),
+            "a test": ("open('agent.md')\n", "pkg/agent.md", "tests/test_bot.py"),
+            "the build": ("open('README.md')\n", "README.md", "setup.py"),
+            "a suffix at the root": ("list(root.glob('*.md'))\n", "README.md"),
+            "a suffix in another folder": ("list(root.glob('*.md'))\n", "docs/a.md"),
+            "the project's own settings": ("open('setup.cfg')\n", "setup.cfg"),
+            "no Python": ("open('agent.md'\n",),
+        }.items():
+            with self.subTest(name):
+                self.assertFalse(self._read(*args))
+
+
+class TestWhichMutantUndoes(unittest.TestCase):
+    def test_the_line_is_compared_with_what_the_baseline_lost(self):
+        for name, line, mutated, old, expected in (
+            ("the old line", "if x >= 0:", "if x > 0:", "if x > 0:", True),
+            ("the old line, renamed", "if n >= 0:", "if n > 0:", "if amount > 0:", True),
+            ("one of two changes", "if x >= 0 and y >= 0:", "if x > 0 and y >= 0:", "if x > 0 and y > 0:", True),
+            ("the other of two", "if x >= 0 and y >= 0:", "if x >= 0 and y > 0:", "if x > 0 and y > 0:", True),
+            ("a longer operator", "if x is None:", "if x is not None:", "if x is not None:", True),
+            ("another operator", "if x >= 0:", "if x < 0:", "if x > 0:", False),
+            ("another number", "if x >= 1:", "if x > 1:", "if x > 0:", True),
+            ("a keyword is not a name", "return x + 1", "return x - 1", "yield x - 1", True),
+            ("a line little alike", "a = b + c", "a = b - c", "x ( 1 - 2", False),
+            ("nothing lost", "if x >= 0:", "if x > 0:", "", False),
+        ):
+            with self.subTest(name):
+                self.assertIs(_undoes(line, mutated, old), expected)
+
+    def test_the_line_before_is_the_most_alike_then_the_nearest(self):
+        lost = {2: "    return price * qty + 5", 6: "    return amount * rate - 1", 9: "    x = 1", 20: "    x = 2"}
+        for line, row, expected in (("    return price * qty + 50", 6, lost[2]),
+                                    ("    return amount * rate - 10", 2, lost[6]),
+                                    ("    x = 3", 10, lost[9]), ("    x = 3", 19, lost[20])):
+            with self.subTest(line, row=row):
+                self.assertEqual(_line_before(line, row, lost), expected)
+        self.assertEqual(_line_before("x = 1", 1, {}), "")
+
+    def test_only_names_are_alike(self):
+        self.assertEqual(_shape("if user.age >= 18 and not None:"),
+                         ["if", "n", ".", "n", ">=", "18", "and", "not", "None", ":"])
+
+
+if __name__ == "__main__":
+    unittest.main()
