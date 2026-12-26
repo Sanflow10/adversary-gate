@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from adversary_gate.verifiers.added_tests import only_adds_tests
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+
+from adversary_gate.verifiers.added_tests import only_adds_tests  # noqa: E402
 
 OLD = '''\
 """Tests of calc."""

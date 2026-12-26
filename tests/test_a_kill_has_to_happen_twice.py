@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import os
 import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from adversary_gate.sandbox.runner import SandboxResult
-from adversary_gate.verifiers import strength
-from adversary_gate.verifiers.strength import _failed_claim, measure_mutation_score
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+
+from adversary_gate.sandbox.runner import SandboxResult  # noqa: E402
+from adversary_gate.verifiers import strength  # noqa: E402
+from adversary_gate.verifiers.strength import _failed_claim, measure_mutation_score  # noqa: E402
 
 BASE = "def fee(n):\n    return 0\n"
 PATCH = "def fee(n):\n    base = n * 3\n    if n > 10:\n        base = base + 7\n    return base - 1\n"

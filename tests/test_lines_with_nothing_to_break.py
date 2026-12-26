@@ -3,11 +3,15 @@
 
 """``try:`` and a name added to ``__all__`` hold nothing a mutant could break."""
 
+import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from adversary_gate.verifiers.strength import _export_reaches, _export_rows, _statement_sites
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+
+from adversary_gate.verifiers.strength import _export_reaches, _export_rows, _statement_sites  # noqa: E402
 
 
 class ATryHeader(unittest.TestCase):
