@@ -53,6 +53,14 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
   `INCONCLUSIVE`. The names are in `mutation.exported_names_added`. A name taken
   out of the list, a new list, or a module that uses its `__all__` for anything
   else is judged as before.
+- **A test added beside the others is an addition.** Only a test appended at
+  the end of an existing file was taken for one; in the middle, or in a class
+  already there, it read as "rewrote or deleted tests the baseline shipped" and
+  went to a person. Now it does not, when taking the added code away leaves the
+  baseline's file and nothing added rebinds a name the old tests use or runs by
+  itself (`setUp`, a fixture, a hook). Of 112 pull requests to four open-source
+  projects, 30 pass this check; 4 did. An edit inside an old test, even one more
+  case or assert, still goes to a person.
 - **A bare `try:` is not a line no mutant broke.** Its body and its `except` are
   judged as before.
 - **`__import__("json")` is an import.** With the name written out, it no

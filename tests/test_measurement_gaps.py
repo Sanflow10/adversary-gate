@@ -357,17 +357,25 @@ class TestARewrittenClaimTestIsMutatedAsItWasJudged(unittest.TestCase):
 
     def test_a_new_test_in_an_existing_file_still_measures(self):
         """A test added to a file the baseline had, with its import extended."""
-        # Since 4.0.0 the extended import sends it to a person; a file of its
-        # own merges (test_rewritten_with_source.py).
+        # From 4.0.0 to 4.1.1 the extended import sent it to a person.
         test = (self.BASE_TEST.replace("from calc import total", "from calc import total, fee, bonus, penalty, ratio, is_big")
                 + "\n\ndef test_rates():\n" + self.ASSERTS)
         with tempfile.TemporaryDirectory() as directory:
             code, payload = _cli_tree(Path(directory), {"calc.py": self.CALC, "test_calc.py": self.BASE_TEST},
                                       {"calc.py": self._patched_calc(), "test_calc.py": test},
                                       ["test_calc.py::test_rates", "test_calc.py::test_total"])
+        self.assertEqual(payload["decision"], "merge", payload["reason"])
+        self.assertEqual(payload["mutation"]["mutants_killed"], payload["mutation"]["mutants_counted"])
+
+    def test_the_same_test_beside_one_that_changed_goes_to_a_person(self):
+        test = (self.BASE_TEST.replace("from calc import total", "from calc import total, fee, bonus, penalty, ratio, is_big")
+                .replace("== 3", "== 1 + 2") + "\n\ndef test_rates():\n" + self.ASSERTS)
+        with tempfile.TemporaryDirectory() as directory:
+            code, payload = _cli_tree(Path(directory), {"calc.py": self.CALC, "test_calc.py": self.BASE_TEST},
+                                      {"calc.py": self._patched_calc(), "test_calc.py": test},
+                                      ["test_calc.py::test_rates", "test_calc.py::test_total"])
         self.assertEqual(payload["decision"], "inconclusive", payload["reason"])
         self.assertIn("rewrote or deleted tests the baseline shipped (test_calc.py)", payload["reason"])
-        self.assertEqual(payload["mutation"]["mutants_killed"], payload["mutation"]["mutants_counted"])
 
 
 class TestTheCanaryDoesNotRetryAFailure(unittest.TestCase):

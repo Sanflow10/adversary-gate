@@ -51,6 +51,7 @@ from adversary_gate.sandbox.runner import (
     RESOURCE_DEATH_MARKERS, SandboxResult, _what_was_reported, build_target, resolve_sandbox, run_test,
     summary_lines, without_colour,
 )
+from adversary_gate.verifiers.added_tests import only_adds_tests
 from adversary_gate.verifiers.coverage import (
     UnparseableDiff,
     covered_diff_ratio,
@@ -1978,7 +1979,8 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
         # would land: what those tests check was not measured, so it is not a
         # MERGE (3.0.18). A patch that only adds tests is unaffected.
         bent_tests = [rel for rel in rewritten_tests
-                      if not _only_appends_tests(Path(args.baseline), Path(args.patch), rel)]
+                      if not (_only_appends_tests(Path(args.baseline), Path(args.patch), rel)
+                              or only_adds_tests(Path(args.baseline), Path(args.patch), rel))]
         # A test module the product imports is judged as source and is in none
         # of the lists above: an edit to it goes to a person too, appends
         # included, since the product reaches what is added (4.0.1). Kept out
@@ -2406,8 +2408,8 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                 f"({', '.join(bent_tests[:3])}"
                 + (f" (+{len(bent_tests) - 3} more)" if len(bent_tests) > 3 else "")
                 + "): the baseline's copies held on the patch's code, but what the patch's "
-                "copies check was not measured; a person reviews the test change (a new test in a "
-                "file of its own needs no such review)"
+                "copies check was not measured; a person reviews the test change (a new test that "
+                "leaves the others as they were needs no such review)"
             )
         if small_change and decision is Decision.MERGE:
             decision = Decision.INCONCLUSIVE
