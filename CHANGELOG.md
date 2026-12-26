@@ -33,6 +33,24 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
 
 ---
 
+## [Unreleased]
+
+### Changed
+
+- **Text nothing runs is not a line a test missed.** Every docstring line a
+  patch added counted as changed code no test ran, so a pull request with all
+  of its 73 executable lines covered measured 0.50. Docstring lines and the
+  `...` body of an `@overload` are now left out of diff coverage and listed in
+  `diff_coverage.docstring_lines_excluded`. They still count when a changed
+  file reads docstrings, or when an unknown decorator or base class may.
+  A patch that only edits docstrings has nothing to cover, and stays
+  `INCONCLUSIVE`.
+- **A `.pyi` beside its module is not code the gate could not judge.** It was
+  `INCONCLUSIVE` whatever the rest of the patch showed. One with no `.py`
+  beside it, or that a module may load, still goes to a person.
+- **`__import__("json")` is an import.** With the name written out, it no
+  longer makes the README in the same patch count as text the module runs.
+
 ## [4.1.1] — 2026-12-26
 
 Security fixes to the way 4.1.0 judges code a patch removed. 3.0.22 has them

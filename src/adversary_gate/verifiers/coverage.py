@@ -6,9 +6,10 @@
 from __future__ import annotations
 
 import ast
+import builtins
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Mapping
 
@@ -47,6 +48,9 @@ class DiffCoverage:
     #: cover, so the ratio is not a measurement. It was reported as 1.0 before,
     #: and a patch that only edits a document then passed a claim that reads it.
     unmeasured: bool = False
+    #: Docstring lines and ``...`` stubs of ``@overload``, by file (4.2.0): no
+    #: run executes them, so they are left out of the ratio, and named.
+    excluded_text_lines: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
 
     @property
     def ratio(self) -> float | None:
@@ -321,8 +325,7 @@ def _non_code_added_lines(diff_text: str) -> dict:
     """Added lines of ``.py`` files that are blank or comment-only, by path (AG-040).
 
     Judged from the line's own text in the diff, so only what can never be
-    executed is removed: a docstring or a continuation line still counts,
-    which can only make the ratio lower, never higher.
+    executed is removed. Docstrings need the whole file: :func:`_never_run_rows`.
     """
     out: dict = {}
     path: str | None = None
@@ -363,14 +366,101 @@ def is_documentation(path: str) -> bool:
 _SOURCE_LIMIT = 4 * 1024 * 1024
 
 
-def _statement_starts(source_root: Path | None, filename: str) -> dict[int, int] | None:
-    """Line -> first line of the innermost statement holding it, in the patch's file.
+#: What a module calls a docstring by when it reads one while it runs.
+_READS_DOCSTRINGS = re.compile(r"__doc__|\bgetdoc\b|\bget_docstring\b|\bdocopt\b")
 
-    coverage.py reports a statement on its first line only, so the second line of
-    a statement is never in ``executed_lines`` (E). An ``except`` clause and a
-    ``case`` pattern start their own entry: they run apart from what holds them.
-    ``None`` -- each line judged on its own -- when there is no source, the path
-    leaves ``source_root`` or crosses a symlink, or the file does not parse.
+#: Decorators known not to read the docstring of what they wrap. Any other may:
+#: ``@mcp.tool()`` and ``@click.command()`` hand it to a model or to ``--help``.
+_KEEPS_DOCSTRING_TEXT = frozenset({
+    "property", "setter", "getter", "deleter", "staticmethod", "classmethod",
+    "cached_property", "cache", "lru_cache", "wraps", "contextmanager",
+    "asynccontextmanager", "abstractmethod", "overload", "override", "final",
+    "dataclass", "total_ordering", "singledispatch", "singledispatchmethod",
+})
+
+#: Bases that do not read the docstring of a class, beside the built-in ones.
+_PLAIN_BASES = frozenset({"ABC", "Enum", "IntEnum", "Generic", "NamedTuple", "Protocol", "TypedDict"})
+
+
+def _last_name(node: ast.AST) -> str:
+    """``functools.lru_cache(maxsize=8)`` -> ``lru_cache``; ``Generic[T]`` -> ``Generic``."""
+    while isinstance(node, (ast.Call, ast.Subscript)):
+        node = node.func if isinstance(node, ast.Call) else node.value
+    return node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", "")
+
+
+def _reads_docstrings(text: str) -> bool:
+    """True when Python source may use a docstring as data. Handing one on is no use of it."""
+    # ``pairwise.__doc__ = _pairwise.__doc__`` is how a wrapper keeps its help.
+    if not _READS_DOCSTRINGS.search(text):
+        return False
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return True
+    lines = text.split("\n")
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Assign) and node.lineno == node.end_lineno
+                and all(isinstance(part, ast.Attribute) and part.attr == "__doc__"
+                        for part in (*node.targets, node.value))):
+            lines[node.lineno - 1] = ""
+    return _READS_DOCSTRINGS.search("\n".join(lines)) is not None
+
+
+def is_idle_stub(filename: str, root: Path | None, changed: Iterable[str]) -> bool:
+    """True for a ``.pyi`` that only a type checker reads: the types of the ``.py`` beside it."""
+    # With no module beside it, it may stand for a compiled one, which is code.
+    # ``lazy_loader.attach_stub`` imports what a stub lists: a module that names
+    # it, or the suffix, keeps the stub in the ratio and in front of a person.
+    if not filename.endswith(".pyi"):
+        return False
+    module = _patch_source(root, filename[:-1])
+    texts = [module, *(_patch_source(root, name) for name in changed if name.endswith(".py"))]
+    return module is not None and not any(
+        text and ("attach_stub" in text or ".pyi" in text) for text in texts)
+
+
+def _never_run_rows(text: str) -> set[int]:
+    """Rows of Python source that hold only a docstring, or an ``@overload``'s ``...``."""
+    # Until 4.2.0 each counted as a changed line no test ran: a pull request
+    # with every one of its 73 executable lines covered measured 0.50.
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return set()
+    lines = text.encode("utf-8").split(b"\n")
+    rows: set[int] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        decorators = {_last_name(d) for d in getattr(node, "decorator_list", ())}
+        inert = list(node.body[-1:]) if "overload" in decorators else []
+        inert = [s for s in inert if isinstance(s, ast.Expr)
+                 and isinstance(s.value, ast.Constant) and s.value.value is Ellipsis]
+        plain = decorators <= _KEEPS_DOCSTRING_TEXT
+        if isinstance(node, ast.ClassDef):
+            plain = plain and not node.keywords and all(
+                _last_name(b) in _PLAIN_BASES or hasattr(builtins, _last_name(b)) for b in node.bases)
+        if plain and ast.get_docstring(node, clean=False) is not None:
+            inert.append(node.body[0])
+        for part in inert:
+            last = part.end_lineno or part.lineno
+            before = lines[part.lineno - 1][:part.col_offset].strip()
+            after = lines[last - 1][part.end_col_offset:].strip()
+            rows |= set(range(part.lineno, last + 1))
+            # A row shared with code is that code's: ``def f(): """doc"""``.
+            if before:
+                rows.discard(part.lineno)
+            if after and not after.startswith(b"#"):
+                rows.discard(last)
+    return rows
+
+
+def _patch_source(source_root: Path | None, filename: str) -> str | None:
+    """The patch's copy of a Python file, or ``None`` when it cannot be read as one.
+
+    No source, a path that leaves ``source_root`` or crosses a symlink, a file
+    over the size limit or one that is not UTF-8.
     """
     if source_root is None or not filename.endswith(".py"):
         return None
@@ -385,8 +475,26 @@ def _statement_starts(source_root: Path | None, filename: str) -> dict[int, int]
                 return None
         if not path.is_file() or path.stat().st_size > _SOURCE_LIMIT:
             return None
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-    except (OSError, SyntaxError, ValueError):
+        return path.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return None
+
+
+def _statement_starts(source_root: Path | None, filename: str) -> dict[int, int] | None:
+    """Line -> first line of the innermost statement holding it, in the patch's file.
+
+    coverage.py reports a statement on its first line only, so the second line of
+    a statement is never in ``executed_lines`` (E). An ``except`` clause and a
+    ``case`` pattern start their own entry: they run apart from what holds them.
+    ``None`` -- each line judged on its own -- when the file cannot be read
+    (:func:`_patch_source`) or does not parse.
+    """
+    text = _patch_source(source_root, filename)
+    if text is None:
+        return None
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
         return None
     starts: dict[int, int] = {}
     for node in ast.walk(tree):
@@ -425,6 +533,11 @@ def _judge(diff_text: str, coverage_json: Path | Mapping, source_root: Path | No
     excluded_lines = 0
     excluded_files: list[str] = []
     excluded_docs: list[str] = []
+    excluded_text: dict[str, tuple[int, ...]] = {}
+    sources = {name: text for name in changed
+               if (text := _patch_source(source_root, name)) is not None}
+    # Any changed file: the one that reads the docstring may not be the one that holds it.
+    docstrings_are_read = any(_reads_docstrings(text) for text in sources.values())
     non_code = _non_code_added_lines(diff_text)
     # A module that wears a test's name but the code under test imports is source:
     # it stays in the denominator so an untested change to it is counted.
@@ -434,22 +547,26 @@ def _judge(diff_text: str, coverage_json: Path | Mapping, source_root: Path | No
             excluded_lines += len(lines)
             excluded_files.append(filename)
             continue
-        if is_documentation(filename):
+        if is_documentation(filename) or is_idle_stub(filename, source_root, changed):
             excluded_docs.append(filename)
             continue
         lines = set(lines) - non_code.get(filename, set())
+        if not docstrings_are_read:
+            never_run = lines & _never_run_rows(sources.get(filename, ""))
+            if never_run:
+                excluded_text[filename] = tuple(sorted(never_run))
+                lines -= never_run
         executed = set((files.get(filename) or {}).get("executed_lines", []))
         # Every changed line counts. One coverage.py does not report on its own --
         # the second line of a statement -- is covered when its statement ran (E).
         # Dropping it instead let a statement that never ran change for free: a
-        # patch that broke ``mul`` there went from INCONCLUSIVE to MERGE. A
-        # docstring line counts and is never covered, as before.
+        # patch that broke ``mul`` there went from INCONCLUSIVE to MERGE.
         starts = _statement_starts(source_root, filename) or {}
         ran = {row for row in lines if row in executed or starts.get(row, row) in executed}
         if witnessed is not None:
             ran &= set(witnessed.get(filename, ()))
         judged[filename] = (lines, ran)
-    return changed, judged, excluded_lines, excluded_files, excluded_docs
+    return changed, judged, excluded_lines, excluded_files, excluded_docs, excluded_text
 
 
 def uncovered_lines(diff_text: str, coverage_json: Path | Mapping, *,
@@ -479,7 +596,7 @@ def covered_diff_ratio(diff_text: str, coverage_json: Path | Mapping, *,
                        source_root: Path | None = None,
                        witnessed: Mapping[str, Iterable[int]] | None = None) -> DiffCoverage:
     """``source_root`` is the patch's tree, read to judge a statement's second line (E)."""
-    changed, judged, excluded_lines, excluded_files, excluded_docs = _judge(
+    changed, judged, excluded_lines, excluded_files, excluded_docs, excluded_text = _judge(
         diff_text, coverage_json, source_root, witnessed
     )
     total = sum(len(lines) for lines, _ in judged.values())
@@ -494,9 +611,10 @@ def covered_diff_ratio(diff_text: str, coverage_json: Path | Mapping, *,
     from adversary_gate.verifiers.strength import _is_non_source  # noqa: PLC0415 -- the one list
 
     disguised = production_imported_tests(source_root)
-    unmeasured = total == 0 and any(
+    # The same for a patch that only edits docstrings.
+    unmeasured = total == 0 and (bool(excluded_text) or any(
         _is_non_source(name) and not is_test_rel(name, disguised) for name in changed
-    )
+    ))
     return DiffCoverage(
         total,
         covered,
@@ -504,4 +622,5 @@ def covered_diff_ratio(diff_text: str, coverage_json: Path | Mapping, *,
         tuple(sorted(excluded_files)),
         tuple(sorted(excluded_docs)),
         unmeasured,
+        excluded_text,
     )

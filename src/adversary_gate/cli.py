@@ -799,6 +799,9 @@ def _resolve_coverage(args: argparse.Namespace):
             # Documents are not code and are not in the ratio (E), said here so
             # that nothing about them is hidden.
             "documents_excluded": list(measured.excluded_doc_files),
+            # Nor are docstrings and ``@overload`` stubs, which nothing runs.
+            "docstring_lines_excluded": {name: list(rows) for name, rows
+                                         in sorted(measured.excluded_text_lines.items())},
             # Test files are not in the ratio (AG-022). Said here so that
             # ``changed_lines`` is not mistaken for "every line the diff added".
             "test_lines_excluded": measured.excluded_test_lines,
@@ -808,7 +811,7 @@ def _resolve_coverage(args: argparse.Namespace):
         }
         if measured.unmeasured:
             detail["note"] = (
-                "the diff changes no source line, only documents or configuration "
+                "the diff changes no source line, only documents, docstrings or configuration "
                 "(tests aside): there is nothing to cover, so the ratio is not measured "
                 "and the decision cannot be MERGE on coverage"
             )

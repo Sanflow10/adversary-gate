@@ -122,6 +122,11 @@ them produces a `MERGE` it should not:
   loader). A module that builds that name at run time, or runs the text through
   a library the gate does not know, is not caught. Look twice at a patch whose
   code opens a document the same patch changed.
+- **A docstring is read as text.** Its lines are left out of diff coverage
+  (4.2.0) and listed in `diff_coverage.docstring_lines_excluded`. A library that
+  finds docstrings by itself, or an unchanged module that reads them, can still
+  use one: read the docstrings a patch changes where help text or a prompt is
+  built from them.
 - **A check nobody wrote is not missed.** The gate judges the code a patch has.
   A new function that should ask whether this user may see this record, and does
   not, passes with a test of the allowed case. `MERGE` does not mean the access

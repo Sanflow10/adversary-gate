@@ -75,9 +75,11 @@ from typing import AbstractSet, Any, Dict, Iterable, List, Mapping, Optional, Se
 from adversary_gate.core.exitmap import PYTEST_OK, PYTEST_TESTS_FAILED
 from adversary_gate.core.path_policy import _VENV_PARTS
 from adversary_gate.sandbox.runner import DEFAULT_PROCESSES, run_test
+from adversary_gate.verifiers.coverage import is_idle_stub
 from adversary_gate.verifiers.testpaths import is_test_path as _is_test_path
 from adversary_gate.verifiers.testpaths import is_test_rel as _is_test_rel
 from adversary_gate.verifiers.testpaths import production_imported_tests as _production_imported_tests
+from adversary_gate.verifiers.testpaths import _written_out
 
 #: Directories never worth copying or mutating.
 _IGNORE = shutil.ignore_patterns(
@@ -649,7 +651,8 @@ def changed_foreign_source_files(
         # .py is judged by the mutation engine, tests are not code under test,
         # and documented non-code should not force an INCONCLUSIVE on its own.
         if rel in code
-        or (not rel.endswith(".py") and not _is_test_path(rel) and not _is_non_source(rel))
+        or (not rel.endswith(".py") and not _is_test_path(rel) and not _is_non_source(rel)
+            and (loads_text or not is_idle_stub(rel, Path(patch_dir), candidates)))
     )
 
 
@@ -682,6 +685,15 @@ def _only_a_regex(call: ast.Call) -> bool:
             and all(keyword.arg for keyword in call.keywords))
 
 
+def _imports_a_written_name(call: ast.Call) -> bool:
+    """``__import__("concurrent.futures")``: an ``import`` of that name, spelled as a call."""
+    # The import resolver reads a name written out in one of these (4.1.0).
+    if getattr(call.func, "attr", getattr(call.func, "id", "")) not in ("import_module", "__import__"):
+        return False
+    given = [*call.args[:1], *(word.value for word in call.keywords if word.arg == "name")]
+    return any(_written_out(name) for name in given)
+
+
 def _runs_text(source: bytes) -> bool:
     """True when ``source`` names one of :data:`_TEXT_RUNNERS`, called there or not."""
     # ``start = builtins.exec`` and ``from subprocess import run as go`` named one
@@ -691,12 +703,15 @@ def _runs_text(source: bytes) -> bool:
         nodes = list(ast.walk(ast.parse(source)))
     except (SyntaxError, ValueError):
         return False
-    regexes = {node.func for node in nodes if isinstance(node, ast.Call) and _only_a_regex(node)}
+    harmless = {node.func for node in nodes if isinstance(node, ast.Call)
+                and (_only_a_regex(node) or _imports_a_written_name(node))}
     names: set = set()
     for node in nodes:
+        if node in harmless:
+            continue
         if isinstance(node, ast.Name):
             names.add(node.id)
-        elif isinstance(node, ast.Attribute) and node not in regexes:
+        elif isinstance(node, ast.Attribute):
             names.add(node.attr)
         elif isinstance(node, ast.ImportFrom):
             names.update(alias.name for alias in node.names)
