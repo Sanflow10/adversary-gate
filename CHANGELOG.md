@@ -48,6 +48,13 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
 - **A `.pyi` beside its module is not code the gate could not judge.** It was
   `INCONCLUSIVE` whatever the rest of the patch showed. One with no `.py`
   beside it, or that a module may load, still goes to a person.
+- **A name added to `__all__` needs no test.** Deleting the list changes
+  nothing a test calls by name, so a library that exported a new function got
+  `INCONCLUSIVE`. The names are in `mutation.exported_names_added`. A name taken
+  out of the list, a new list, or a module that uses its `__all__` for anything
+  else is judged as before.
+- **A bare `try:` is not a line no mutant broke.** Its body and its `except` are
+  judged as before.
 - **`__import__("json")` is an import.** With the name written out, it no
   longer makes the README in the same patch count as text the module runs.
 

@@ -1470,10 +1470,10 @@ def _statement_sites(source: str, edited: set, operator_rows: set,
     operator scan already reached are left alone; for the others the change
     itself is broken: a ``return``'s value becomes ``None``, an ``if``/``while``
     condition is negated, a ``for`` iterates nothing, any other statement is
-    deleted (``pass``). Headers of ``def``/``class``/``with``/``try``/``except`` have no
+    deleted (``pass``). Headers of ``def``/``class``/``with``/``except`` have no
     such mutation: their lines come back as *uncovered*, and a census that
-    leaves a changed line uncovered is not one. Docstrings, ``pass`` and
-    imports carry nothing to break and need no site.
+    leaves a changed line uncovered is not one. Docstrings, ``pass``, a bare
+    ``try:`` and imports carry nothing to break and need no site.
 
     Outside a census the same sites break the lines no operator reaches: on
     3.0.3 ``return a`` -> ``return b`` merged beside a tested line, unmutated.
@@ -1520,6 +1520,8 @@ def _statement_sites(source: str, edited: set, operator_rows: set,
                 range(handler.lineno, (handler.type.end_lineno if handler.type else handler.lineno) + 1)))
         if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
             continue  # a docstring
+        if isinstance(node, ast.Try):
+            continue  # ``try:`` says nothing by itself; its body and its handlers are judged above and below
         if isinstance(node, _COMPOUND):
             body = getattr(node, "body", None) or []
             last = (body[0].lineno - 1) if body else node.lineno
@@ -1550,6 +1552,31 @@ def _statement_sites(source: str, edited: set, operator_rows: set,
         else:
             sites.setdefault(mutation[0][0], []).append(mutation)
     return sites, sorted(set(uncovered))
+
+
+def _exports(source: str) -> Tuple[Optional[ast.Assign], List[str]]:
+    """The one ``__all__ = ["a", "b"]`` of a module, when nothing else there uses the name."""
+    tree = ast.parse(source)
+    uses = [node for node in ast.walk(tree) if "__all__" in (getattr(node, "id", ""), getattr(node, "attr", ""))]
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and node.targets == uses and isinstance(node.value, (ast.List, ast.Tuple)):
+            names = [getattr(item, "value", None) for item in node.value.elts]
+            if all(isinstance(name, str) for name in names):
+                return node, names  # type: ignore[return-value]
+    return None, []
+
+
+def _export_rows(before: str, source: str) -> Tuple[set, List[str]]:
+    """Rows of an ``__all__`` that only gained names, and the names: ``import *`` gives more."""
+    # Deleting the list changes nothing a test calls by name, so every library
+    # that exported a new function had a survivor there no test should catch.
+    try:
+        (_, old), (node, new) = _exports(before), _exports(source)
+    except (SyntaxError, ValueError):
+        return set(), []
+    if node is None or not old or not set(old) <= set(new):
+        return set(), []
+    return set(range(node.lineno, (node.end_lineno or node.lineno) + 1)), sorted(set(new) - set(old))
 
 
 def _new_name_sites(source: str, before: str, row: int) -> List[Mutation]:
@@ -2456,7 +2483,10 @@ def measure_mutation_score(
         # Every changed line gets broken: a line no operator reaches gets a
         # statement-level site. Outside a census, a call on its own line and an
         # ``assert`` are left out (see :func:`_statement_sites`).
-        extra, missing = _statement_sites(source, edited, operator_rows,
+        listed, exported = _export_rows(before, source)
+        if exported:
+            detail.setdefault("exported_names_added", {})[rel] = exported  # type: ignore[index]
+        extra, missing = _statement_sites(source, edited - listed, operator_rows,
                                           skip=() if census_min > 0 else (ast.Expr, ast.Assert))
         for row, sites in extra.items():
             by_line.setdefault((rel, row), []).extend(sites)
