@@ -392,15 +392,15 @@ class TestMutantsInParallel(unittest.TestCase):
             self.assertEqual((m["result"], m.get("rerun_alone")), ("survived", -1), m)
 
     def test_a_cpu_limit_kill_is_not_rerun(self):
-        mutants = self._measure(SandboxResult(-9, "", "", False), cpu_seconds=10)
+        mutants = self._measure(SandboxResult(-24, "", "", False), cpu_seconds=10)
         for m in mutants:
             self.assertEqual((m["result"], m.get("by")), ("killed", "timeout"), m)
             self.assertNotIn("rerun_alone", m)
 
     def test_a_cpu_limit_kill_is_rerun_when_the_reference_was_close(self):
-        mutants = self._measure(SandboxResult(-9, "", "", False), cpu_seconds=3, reference_seconds=1.1)
+        mutants = self._measure(SandboxResult(-24, "", "", False), cpu_seconds=3, reference_seconds=1.1)
         for m in mutants:
-            self.assertEqual((m["result"], m.get("rerun_alone")), ("survived", -9), m)
+            self.assertEqual((m["result"], m.get("rerun_alone")), ("survived", -24), m)
 
 
 class TestMutantWorkersAreOptIn(unittest.TestCase):

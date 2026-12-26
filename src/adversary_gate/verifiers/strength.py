@@ -27,7 +27,7 @@ There are two functions here and the difference between them is the whole point:
 Mutant lifecycle, because not every outcome says something about the suite:
 
     ``0``  tests passed        -> mutant **survived**, suite could not see it
-    ``1``  tests failed        -> mutant **killed**, suite caught the damage
+    ``1``  tests failed, twice -> mutant **killed**, suite caught the damage
     other  collection/usage/internal error, or sandbox timeout
                                -> mutant **stillborn**: the code no longer
                                   even runs, so it is evidence about the
@@ -59,6 +59,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import string
 import subprocess
 import tempfile
@@ -2242,6 +2243,16 @@ def _apply(lines: List[str], start: Tuple[int, int], end: Tuple[int, int], repl:
 # ----------------------------------------------------------------------
 # the measurement
 # ----------------------------------------------------------------------
+def _failed_claim(stdout: str, claimed: Sequence[str]) -> Optional[str]:
+    """The first claim pytest's summary names as failed, if it is one of ``claimed`` (4.2.0)."""
+    # The code under test can print such a line too, hence the check: a name
+    # that is not a claim's, or that does not fail again, decides nothing.
+    for name in re.findall(r"^(?:FAILED|ERROR) (\S.*?)(?: - .*)?$", stdout, re.M):
+        if any(name == one or name.startswith((one + "::", one + "[")) for one in claimed):
+            return name
+    return None
+
+
 def measure_mutation_score(
     baseline_dir: Path,
     patch_dir: Path,
@@ -2570,7 +2581,11 @@ def measure_mutation_score(
                 shutil.rmtree(tree)
                 shutil.copytree(source, tree)
 
-        def _run(directory: Path = work):
+        def _run(directory: Path = work, only: Optional[str] = None):
+            if only is not None:
+                # One test, to see a failure happen twice (4.2.0).
+                runs = [_run_in(tree, [only]) for tree in (directory, twin) if tree is not None]
+                return next((r for r in runs if r.exit_code == PYTEST_TESTS_FAILED), runs[0])
             if twin is None:
                 return _run_in(directory, targets)
             # Each claim against the copy of its test file that judged it: a
@@ -2759,7 +2774,7 @@ def measure_mutation_score(
                 continue
             jobs.append((entry, Path(rel), mutant_source, original))
 
-        def _attempt(directory: Path, job) -> Any:
+        def _attempt(directory: Path, job, only: Optional[str] = None) -> Any:
             """One run of one mutant in ``directory``: the outcome, or the exception."""
             _entry, rel, mutant_source, original = job
             # The oracle twin breaks with the tree it pairs with (one at a time).
@@ -2774,7 +2789,7 @@ def measure_mutation_score(
                     grown.get(rel.as_posix(), 0) + secrets.randbelow(64))
                 for target in targets_:
                     _write_like(target, padded, pristine / rel)
-                outcome = _run(directory)
+                outcome = _run(directory, only)
                 number = _entry.get("check")
                 if number is not None:
                     _entry["put_back"] = _how_it_ran([directory, twin or directory], rel.as_posix(), number)
@@ -2785,6 +2800,25 @@ def measure_mutation_score(
                 for target in targets_:
                     if target.exists():
                         _write_like(target, original, pristine / rel)
+
+        def _seen_twice(job, outcome) -> Any:
+            """The outcome that counts for a run that failed: the same mutant, run again (4.2.0).
+
+            A claim that fails one run in ten, or a process the kernel stopped
+            because the machine had no memory left, reads exactly like a kill.
+            The failing test alone is asked first; only if it does not fail
+            again do all the claims run, and that answer is the result.
+            """
+            name = _failed_claim(outcome.stdout, claimed) if outcome.exit_code == PYTEST_TESTS_FAILED else None
+            if name is not None:
+                again = _attempt(work, job, name)
+                if (not isinstance(again, BaseException) and again.exit_code == PYTEST_TESTS_FAILED
+                        and job[0].get("put_back", "ran") == "ran"):
+                    return again
+            return _attempt(work, job)
+
+        claimed = [*(targets or ()), *(oracle_targets or ())] or [
+            test_path + (f"::{test_id}" if test_id else "")]
 
         # (outcome, contended): contended runs had a neighbour.
         outcomes: List[Tuple[Any, bool]] = []
@@ -2851,6 +2885,15 @@ def measure_mutation_score(
                 entry["result"] = "harness-error"
                 entry["error"] = f"{type(outcome).__name__}: {outcome}"
                 continue
+            stopped = outcome.exit_code < 0 and not outcome.timed_out and outcome.exit_code != -signal.SIGXCPU
+            if stopped or (outcome.exit_code == PYTEST_TESTS_FAILED and entry.get("put_back", "ran") == "ran"):
+                first, outcome = outcome.exit_code, _seen_twice(job, outcome)
+                if isinstance(outcome, BaseException):
+                    entry["result"] = "harness-error"
+                    entry["error"] = f"{type(outcome).__name__}: {outcome}"
+                    continue
+                if outcome.exit_code != first:
+                    entry["first_exit_code"] = first
             code = outcome.exit_code
             where = f"{entry['file']}:{entry['line']}"
             if code != PYTEST_OK and entry.get("put_back", "ran") != "ran":
@@ -2866,7 +2909,9 @@ def measure_mutation_score(
                 counted += 1
                 killed += 1
                 entry["result"] = "killed"
-            elif reference_fast and (outcome.timed_out or (code < 0 and cpu_room)):
+            elif reference_fast and (outcome.timed_out or (code < 0 and cpu_room and code != -signal.SIGKILL)):
+                # Not SIGKILL: --cpu-seconds stops a run with SIGXCPU, so that
+                # one came from outside, from a machine out of memory (4.2.0).
                 # The unmutated claims finish well inside the limit; this
                 # mutant made them never finish. That is a detection.
                 counted += 1

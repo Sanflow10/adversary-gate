@@ -91,6 +91,10 @@ them produces a `MERGE` it should not:
   as a strong test. Printing a pytest summary line and ending the process is
   the same thing in more steps. No runner can tell a test from one that only
   looks like it; review new tests that branch on the value they assert.
+- **An unstable test can still pass for a strong one, less often.** A mutant is
+  killed when the claims fail on it twice (4.2.0), which makes a chance failure
+  rare, not impossible. A claim that fails now and then is worth fixing before
+  its score is read.
 - **Only pytest and `--test-command` are executed.** There is no mutation
   adapter yet, so non-Python stacks cannot reach `MERGE` at all — that is a
   missing feature, not a bypass.

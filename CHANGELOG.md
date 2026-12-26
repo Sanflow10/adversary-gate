@@ -58,6 +58,18 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
 - **`__import__("json")` is an import.** With the name written out, it no
   longer makes the README in the same patch count as text the module runs.
 
+### Fixed
+
+- **A mutant is killed when the tests fail on it twice.** One failed run was
+  enough, so a claim that fails now and then could count as having noticed a
+  mutant it does not look at. The gate now runs the failing test again, and all
+  the claims if it passes; a mutant they pass on has survived
+  (`first_exit_code` keeps the first answer). A kill costs one more run of one
+  test.
+- **A process stopped from outside is not a kill.** A test run ended by
+  `SIGKILL`, as Linux does when memory runs out, was counted like one that hit
+  `--cpu-seconds`. It is run again, and never counts if it is stopped again.
+
 ## [4.1.1] — 2026-12-26
 
 Security fixes to the way 4.1.0 judges code a patch removed. 3.0.22 has them
