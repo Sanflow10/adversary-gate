@@ -23,12 +23,13 @@ Concretely, the report-worthy class includes:
 
 ## Supported versions
 
-Only the newest release gets fixes. 3.0.21, the last 3.x release, where the
-floating `v3` tag moves, has the 4.1.0 security fixes to the answers but the 3.0.18
+Only the newest release gets fixes. 3.0.22, the newest 3.x release, where the
+floating `v3` tag moves, has the 4.1.1 security fixes to the answers but the 3.0.18
 defaults: with `--sandbox auto` the tests run with no sandbox where bubblewrap
 cannot run, and the MCP server lets the agent name the baseline unless the
-operator pins one. 4.0.1, 3.0.20 and earlier have the wrong `MERGE`s
-the CHANGELOG lists under 4.1.0; 4.0.0, 3.0.19 and earlier also have the one
+operator pins one. 4.1.0, 3.0.21 and earlier have the wrong `MERGE`s
+the CHANGELOG lists under 4.1.1; 4.0.1, 3.0.20 and earlier also have the ones
+under 4.1.0; 4.0.0, 3.0.19 and earlier also have the one
 under 4.0.1, and 3.0.18 and earlier the ones under 4.0.0.
 
 ## Scope
@@ -121,11 +122,22 @@ them produces a `MERGE` it should not:
   loader). A module that builds that name at run time, or runs the text through
   a library the gate does not know, is not caught. Look twice at a patch whose
   code opens a document the same patch changed.
+- **A check nobody wrote is not missed.** The gate judges the code a patch has.
+  A new function that should ask whether this user may see this record, and does
+  not, passes with a test of the allowed case. `MERGE` does not mean the access
+  rules are right: ask for a test in which the wrong user is refused.
 - **Removing a whole definition is not judged.** The gate asks whether the
   tests notice a removed statement. A function, class or method removed as a
   whole (other than a `__double_underscore__` one) is read as cleanup, even
   when a framework would have called it by itself. Have a person read every
   definition a patch deletes.
+- **A line changed in place is judged as a change.** Trading one condition for
+  another, or cutting part of one out, is a line the patch wrote: the claims
+  have to check what it does now, and nothing asks whether they miss what it
+  did before. Read the diff of a condition.
+- **Code put back can fail for a reason the gate does not see.** A missing name
+  or import is told apart from a claim that noticed (4.1.1); a dictionary key or
+  a value that changed shape in the same patch is not.
 - **What a copy leaves behind is not judged.** Code copied to a new file is
   judged as new code: the gate does not compare it with the file it came from.
   Read a moved or copied module against its original.

@@ -11,8 +11,8 @@ Duas regras que este arquivo obedece, e que valem mais que o formato:
    release, e este projeto já sofreu com README dizendo uma coisa e pacote
    dizendo outra (ver [`docs/AUDITORIA_CONFRONTO_v2.0.2.md`](docs/AUDITORIA_CONFRONTO_v2.0.2.md)).
 
-Versions before 4.1.0 are unsupported, except 3.0.21, the last 3.x release
-(see 4.1.0); their sections below are history.
+Versions before 4.1.1 are unsupported, except 3.0.22, the newest 3.x release
+(see 4.1.1); their sections below are history.
 
 Versions before 3.0.4 are no longer distributed: their tags, GitHub Releases
 and PyPI files were removed, so the routes the sections below name for them
@@ -32,6 +32,49 @@ then the routes varied: `2.0.0`, `2.0.1` and `2.1.0` went up by API token, and
 the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
 
 ---
+
+## [4.1.1] — 2026-12-26
+
+Security fixes to the way 4.1.0 judges code a patch removed. 3.0.22 has them
+for `@v3`.
+
+### Fixed
+
+- **Code put back counts only when it runs as it did.** 4.1.0 puts removed
+  code back and asks a claim to notice. A claim could fail because the code put
+  back no longer had something the patch took away with it, and that counted as
+  noticed. The import it needs now comes back with it. When it still stops on a
+  missing name, or uses a definition the patch removed or gave other
+  parameters, the removal is `unjudged` and the answer is `INCONCLUSIVE`, with
+  the reason. `mutation.mutants` has `put_back` for each.
+- **Each function is compared with itself.** The removed lines were looked for
+  over the whole file, so the same lines elsewhere could stand for them. Code
+  the module runs is not compared with code inside a function either. That
+  holds for a function inside another, such as a route in an app factory.
+- **Statements that share a line are compared one by one.**
+- **Code taken out into a function is asked about through the call.** When the
+  function it left now calls the one that holds it, the mutant takes the call
+  out (`<without>` in the reason), and a claim has to notice. A call further
+  down than the code was does not stand for it.
+- **A suite that cannot run says why.** Exit 2, 3 or 4 on both sides was always
+  blamed on memory. The reason and `execution.full_suite_error` now quote what
+  the test runner said on the baseline, such as `unrecognized arguments:
+  --cov`, and name memory only when the output does. The decision is the same.
+- **A changed `except` is listed.** No mutant breaks which errors it takes, and
+  `mutation.unmutated_lines` did not say so. With `--census-min-mutants` it also
+  let a change count as fully broken; now it does not.
+
+> **Before upgrading.** A patch that removes a function and the call to it
+> gets `INCONCLUSIVE` where 4.1.0 could answer `MERGE`, and so does one that
+> takes code out into a function no claim exercises.
+
+### Docs
+
+- SECURITY.md says that a condition changed on its own line is judged as a
+  change, not as a removal, and that `MERGE` says nothing of a check nobody
+  wrote.
+- HOW_IT_DECIDES.md said a changed `import` is listed in
+  `mutation.unmutated_lines`. It is not.
 
 ## [4.1.0] — 2026-12-24
 
