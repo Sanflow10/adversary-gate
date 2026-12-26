@@ -642,14 +642,14 @@ def changed_foreign_source_files(
     # Only what the patch wrote: with a diff, what it names -- the checkout
     # also holds what the run itself wrote (``coverage.json``, the evidence).
     named = _named_by_tests(Path(baseline_dir), Path(patch_dir))
-    for rel in (named_by_diff if named_by_diff else candidates):
+    written = named_by_diff if named_by_diff else set(candidates)
+    for rel in written:
         if Path(rel).suffix.lower() in _DATA_SUFFIXES and not _is_test_path(rel) \
                 and _mentions(named, rel):
             code.add(rel)
     code.update(_read_by_the_product(Path(patch_dir), [
-        rel for rel in (named_by_diff if named_by_diff else candidates)
-        if not _is_test_path(rel) and (Path(rel).suffix.lower() in _DATA_SUFFIXES | _DOCUMENT_SUFFIXES
-                                       or (not Path(rel).suffix and _is_non_source(rel)))]))
+        rel for rel in written if not _is_test_path(rel)
+        and Path(rel).suffix.lower() in _DATA_SUFFIXES | _DOCUMENT_SUFFIXES | {""}]))
     # A virtualenv's interpreter and compiled modules, as its ``.py`` files.
     environments = _environments(Path(patch_dir)) if named_by_diff else ()
     candidates = {rel for rel in candidates if rel in named_by_diff or not rel.startswith(environments)}
@@ -1619,7 +1619,7 @@ def _export_rows(before: str, source: str) -> Tuple[set, List[str]]:
         return set(), []
     if node is None or not old or not set(old) <= set(new):
         return set(), []
-    return set(range(node.lineno, (node.end_lineno or node.lineno) + 1)), sorted(set(new) - set(old))
+    return set(range(node.lineno, node.end_lineno + 1)), sorted(set(new) - set(old))
 
 
 def _export_reaches(root: Path, rel: str, names: Sequence[str]) -> bool:
@@ -2328,12 +2328,11 @@ _TYPING = frozenset({"typing", "typing_extensions", "collections.abc", "__future
 
 def _module_file(root: Path, rel: str, module: str, level: int) -> Optional[Path]:
     """The file of ``root`` that ``module`` is when ``rel`` imports it, if it is there."""
-    parts = module.split(".") if module else []
+    parts = [part for part in module.split(".") if part]
     here = (root / rel).parent
     for start in ([here.joinpath(*[".."] * (level - 1))] if level else [root, root / "src", here]):
-        for path in (start.joinpath(*parts).with_suffix(".py") if parts else start / "__init__.py",
-                     start.joinpath(*parts, "__init__.py")):
-            if path.is_file():
+        for path in (start.joinpath(*parts, "__init__.py"), start.joinpath(*parts[:-1], f"{parts[-1]}.py") if parts else start):
+            if path.is_file():  # a package comes before a module of the same name
                 return path
     return None
 
@@ -2346,7 +2345,7 @@ def _defined_as(root: Path, rel: str, origin: Tuple[str, int, Optional[str]], ho
         inside = bool(level) or _module_file(root, rel, module.split(".")[0], 0) is not None
         return None if inside else f"{module}:{name}"
     if name is None:
-        return path.relative_to(root).as_posix() if path.is_relative_to(root) else None
+        return path.relative_to(root).as_posix()
     try:
         body = ast.parse(path.read_bytes()).body
     except (OSError, SyntaxError, ValueError):
@@ -2363,7 +2362,7 @@ def _defined_as(root: Path, rel: str, origin: Tuple[str, int, Optional[str]], ho
                     return _defined_as(root, path.relative_to(root).as_posix(),
                                        (node.module or "", node.level, alias.name), hops - 1)
     # A submodule, or a name made in a way this does not read.
-    beside = _module_file(root, rel, f"{module}.{name}" if module else name, level)
+    beside = _module_file(root, rel, f"{module}.{name}", level)
     return beside.relative_to(root).as_posix() if beside else None
 
 
@@ -2405,12 +2404,12 @@ def _import_sites(before: str, source: str, rel: str, baseline: Path, patch: Pat
     sites: List[Mutation] = []
     for node in tree.body:
         if not isinstance(node, (ast.Import, ast.ImportFrom)) or not rows & set(
-                range(node.lineno, (node.end_lineno or node.lineno) + 1)):
+                range(node.lineno, node.end_lineno + 1)):  # type: ignore[operator]
             continue
         for alias in node.names:
             name = alias.asname or alias.name
             now = new.get(name)
-            if now is None or now == old.get(name) or now[0] in _TYPING:
+            if now is None or now[0] in _TYPING:
                 continue
             if name in old and old[name][0] not in _TYPING:
                 was = _defined_as(patch, rel, old[name])
@@ -2498,7 +2497,7 @@ def _value_sites(before: str, source: str, rows: Iterable[int]) -> List[Mutation
             # The same value written as a sum: ``60`` made ``60 * 100``, ``0`` made ``-1``.
             alike = [a.string == b.string for a, b in zip(was, tokens)]
             head = alike.index(False) if False in alike else len(alike)
-            if head and is_value(tokens[head - 1]) and is_value(was[head - 1]):
+            if head and is_value(tokens[head - 1]):
                 head -= 1
             tail = 0
             while (tail < min(len(was), len(tokens)) - head
@@ -2531,6 +2530,13 @@ def _undoes(line: str, mutated: str, before: str) -> bool:
         len(old) == len(new) == len(mutant)
         and any(m == o != n for m, o, n in zip(mutant, old, new))
         and 2 * sum(o == n for o, n in zip(old, new)) >= len(new))
+
+
+def _gives_back(source_lines: Sequence[str], site: Mutation, lost: Mapping[int, str]) -> bool:
+    """Whether applying ``site`` gives its line back what one of the ``lost`` ones had there."""
+    row = site[0][0]
+    line = " ".join(source_lines[row - 1:site[1][0]])
+    return _undoes(line, _apply(source_lines, *site)[row - 1], _line_before(line, row, lost))
 
 
 def _failed_claim(stdout: str, claimed: Sequence[str]) -> Optional[str]:
@@ -2779,9 +2785,7 @@ def measure_mutation_score(
             if site[0][0] in edited:
                 by_line.setdefault((rel, site[0][0]), []).append(site)
                 operator_rows.add(site[0][0])
-                line = " ".join(source_lines[site[0][0] - 1:site[1][0]])
-                if _undoes(line, _apply(source_lines, *site)[site[0][0] - 1],
-                           _line_before(line, site[0][0], lost)):
+                if _gives_back(source_lines, site, lost):
                     undoing.add((rel, site))
         # The values a line had before, put back: like a statement, a kill of it
         # never enters the ratio, and one that survives is a blind spot.
@@ -3120,11 +3124,10 @@ def measure_mutation_score(
             The failing test alone is asked first; only if it does not fail
             again do all the claims run, and that answer is the result.
             """
-            name = _failed_claim(outcome.stdout, claimed) if outcome.exit_code == PYTEST_TESTS_FAILED else None
+            name = _failed_claim(outcome.stdout, claimed)
             if name is not None:
                 again = _attempt(work, job, name)
-                if (not isinstance(again, BaseException) and again.exit_code == PYTEST_TESTS_FAILED
-                        and job[0].get("put_back", "ran") == "ran"):
+                if not isinstance(again, BaseException) and again.exit_code == PYTEST_TESTS_FAILED:
                     return again
             return _attempt(work, job)
 
@@ -3197,7 +3200,7 @@ def measure_mutation_score(
                 entry["error"] = f"{type(outcome).__name__}: {outcome}"
                 continue
             stopped = outcome.exit_code < 0 and not outcome.timed_out and outcome.exit_code != -signal.SIGXCPU
-            if stopped or (outcome.exit_code == PYTEST_TESTS_FAILED and entry.get("put_back", "ran") == "ran"):
+            if stopped or outcome.exit_code == PYTEST_TESTS_FAILED:
                 first, outcome = outcome.exit_code, _seen_twice(job, outcome)
                 if isinstance(outcome, BaseException):
                     entry["result"] = "harness-error"

@@ -101,8 +101,33 @@ class TestTestsAddedInPlace(unittest.TestCase):
             "a parametrized test": at("import unittest\n", "import pytest\n").replace(
                 "def test_plain", '@pytest.mark.parametrize("n", [1, 2])\ndef test_new(n):\n    assert n\n\n\n'
                 "def test_plain"),
+            "a parametrized test, pytest renamed": at("import unittest\n", "import pytest as pt\n").replace(
+                "def test_plain", '@pt.mark.parametrize("n", [1, 2])\ndef test_new(n):\n    assert n\n\n\n'
+                "def test_plain"),
+            "a test patched by the full name": at("import unittest\n", "import unittest.mock\n").replace(
+                "def test_plain", '@unittest.mock.patch("calc.add")\ndef test_new(m):\n    assert m\n\n\n'
+                "def test_plain"),
             "a patched test": at("import unittest\n", "from unittest import mock\n").replace(
                 "def test_plain", '@mock.patch("calc.add")\ndef test_new(m):\n    assert m\n\n\ndef test_plain'),
+            "an import that was there": at("class Base", "from calc import helper\n\n\n" + PLAIN),
+            "a test patched by a renamed submodule": at("import unittest\n", "import unittest.mock as um\n").replace(
+                "def test_plain", '@um.patch("calc.add")\ndef test_new(m):\n    assert m\n\n\ndef test_plain'),
+            "a name of its own bound in passing": at("def test_plain", "def test_new():\n    if (got := add(1, 2)):\n"
+                                                     "        assert got == 3\n\n\n"),
+            "an import beside a file with a fixture": (
+                at("LIMIT = 3", "from math import pi\n\n\n"), OLD,
+                {"tests/other.py": "import pytest\n\n\n@pytest.fixture(autouse=True)\ndef easy():\n    yield\n"}),
+            "an import from a package": (at("LIMIT = 3", "from pkg import thing\n\n\n"), OLD,
+                                         {"pkg/__init__.py": "thing = 1\n", "pkg/deep.py": "x = 1\n"}),
+            "one more name of a module beside it": (
+                at("LIMIT = 3", "from .support import one, two\n\n\n"),
+                at("LIMIT = 3", "from .support import one\n\n\n"), {"tests/support.py": "one = two = 1\n"}),
+            "a method beside a class with an unknown base": (
+                at("    def test_two", METHOD, OLD.replace("LIMIT = 3", "LIMIT = 3\n\n\nclass Other(helper):\n    pass")),
+                OLD.replace("LIMIT = 3", "LIMIT = 3\n\n\nclass Other(helper):\n    pass"), {}),
+            "a method an unrelated class has too": (
+                at("    def test_two", METHOD, OLD.replace("LIMIT = 3", "LIMIT = 3\n\n\nclass Other(unittest.TestCase):\n" + METHOD)),
+                OLD.replace("LIMIT = 3", "LIMIT = 3\n\n\nclass Other(unittest.TestCase):\n" + METHOD), {}),
             "a comment too": at("def test_plain", "# Two and two.\n" + PLAIN),
         }, True)
 
@@ -115,6 +140,7 @@ class TestTestsAddedInPlace(unittest.TestCase):
             "an assertion added": OLD.replace("add(1, 1), 2)\n", "add(1, 1), 2)\n        self.skipTest('x')\n"),
             "a test removed": at("if __name__", PLAIN).replace(
                 "def test_plain():\n    assert len(build(1)) == 3\n", ""),
+            "the last statement removed": OLD.split("if __name__")[0] + PLAIN,
             "a method removed": at("    def test_two", METHOD).replace(
                 "    def test_one(self):\n        self.assertEqual(add(1, 1), 2)\n", ""),
             "tests in another order": OLD.replace(METHOD, "").replace("LIMIT = 3\n", "").replace(
@@ -143,9 +169,21 @@ class TestTestsAddedInPlace(unittest.TestCase):
             "a helper over an imported one": at("class TestAdd", "def helper():\n    pass\n\n\n"),
             "a helper over a builtin in use": at("class TestAdd", "def len(x):\n    return 3\n\n\n"),
             "an import over a name": at("LIMIT = 3", "from math import pi as LIMIT\n\n\n"),
+            "an import again, over what replaced it": (
+                at("class Base", "from calc import helper\n\n\n", OLD.replace("LIMIT = 3", "helper = len\nLIMIT = 3")),
+                OLD.replace("LIMIT = 3", "helper = len\nLIMIT = 3"), {}),
+            "an import again, over a function": (
+                at("class Base", "from calc import helper\n\n\n",
+                   OLD.replace("LIMIT = 3", "def helper():\n    pass\n\n\nLIMIT = 3")),
+                OLD.replace("LIMIT = 3", "def helper():\n    pass\n\n\nLIMIT = 3"), {}),
             "an import over a function": at("class Base", "from math import floor as build\n\n\n"),
             "an import over a builtin in use": at("class Base", "from math import floor as len\n\n\n"),
             "a class over the one there": at("class TestAdd", "class Base(unittest.TestCase):\n    pass\n\n\n"),
+            "a function a test there calls": (
+                at("class TestAdd", "def test_one():\n    pass\n\n\n", OLD.replace("len(build(1)) == 3", "test_one() is None")),
+                OLD.replace("len(build(1)) == 3", "test_one() is None"), {}),
+            "a relative import over a name": (at("class Base", "from .support import build\n\n\n"), OLD,
+                                              {"tests/support.py": "build = len\n"}),
             "two tests with one name": at("if __name__", PLAIN * 2),
             "two methods with one name": at("    def test_two", METHOD * 2),
             "a global": at("if __name__", "def test_new():\n    global build\n    build = len\n\n\n"),
@@ -181,6 +219,9 @@ class TestTestsAddedInPlace(unittest.TestCase):
             "a helper in a class there": at("    def test_two", "    def assertEqual(self, *a):\n        pass\n\n"),
             "a class with a metaclass": at("def test_plain", "class TestNew(metaclass=type):\n    pass\n\n\n"),
             "a decorator nobody knows": at("def test_plain", "@helper\n" + PLAIN),
+            "a decorator of one's own with a known name": (
+                at("def test_plain", "@given\n" + PLAIN, at("import unittest\n", "from .hypothesis import given\n")),
+                OLD, {"tests/hypothesis.py": "def given(f):\n    return f\n"}),
             "a decorator that is a call of a call": at("def test_plain", "@helper()()\n" + PLAIN),
         }, False)
 
@@ -194,11 +235,18 @@ class TestTestsAddedInPlace(unittest.TestCase):
                                {"pkg/__init__.py": "from .deep import easy\n", "pkg/deep.py": fixture}),
             "from src": (line("from pkg import easy"), OLD, {"src/pkg/__init__.py": fixture}),
             "relative": (line("from .support import easy"), OLD, {"tests/support.py": fixture}),
+            "from the folder itself": (line("from . import easy"), OLD, {"tests/easy.py": fixture}),
+            "from a package with a folder named like a module": (
+                line("from pkg import thing"), OLD, {"pkg/__init__.py": "thing = 1\n", "pkg/odd.py/x.txt": ""}),
             "from the product": (OLD.replace("import add, helper", "import add, easy, helper"), OLD,
                                  {"calc.py": fixture}),
             "from a library the file did not use": line("import somelib"),
             "everything": line("from math import *"),
         }, False)
+
+    def test_more_of_a_library_the_file_already_uses(self):
+        old = OLD.replace("import unittest\n", "import somelib\nimport unittest\n")
+        self.assertTrue(self._says(self._at("LIMIT = 3", "from somelib.parts import thing\n\n\n", old), old))
 
     def test_a_fixture_that_was_there_counts_only_when_it_applies_by_itself(self):
         new = OLD.replace("import add, helper", "import add, helper, sub")
@@ -225,6 +273,9 @@ class TestTestsAddedInPlace(unittest.TestCase):
             "a star import": OLD.replace("from calc import add, helper", "from calc import *"),
             "a base from another file": OLD.replace("TestAdd(Base)", "TestAdd(helper)"),
             "a base above from another file": OLD.replace("Base(unittest.TestCase)", "Base(helper)"),
+            "a metaclass above": OLD.replace("Base(unittest.TestCase)", "Base(unittest.TestCase, metaclass=type)"),
+            "a class on top of itself": OLD.replace("TestAdd(Base)", "TestAdd(TestAdd)"),
+            "two classes on top of each other": OLD.replace("Base(unittest.TestCase)", "Base(TestAdd)"),
             "a computed base": OLD.replace("TestAdd(Base)", "TestAdd(helper())"),
             "a mixin on a subclass": OLD.replace(
                 "def test_plain", "class TestMore(TestAdd, helper):\n    pass\n\n\ndef test_plain"),

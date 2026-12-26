@@ -51,7 +51,7 @@ from adversary_gate.sandbox.runner import (
     RESOURCE_DEATH_MARKERS, SandboxResult, _what_was_reported, build_target, resolve_sandbox, run_test,
     summary_lines, without_colour,
 )
-from adversary_gate.verifiers.added_tests import only_adds_tests
+from adversary_gate.verifiers.added_tests import acts_on_import, only_adds_tests
 from adversary_gate.verifiers.coverage import (
     UnparseableDiff,
     covered_diff_ratio,
@@ -65,6 +65,7 @@ from adversary_gate.verifiers.suite_ids import (
     COLLECT_ARGS, SKIP_REPORT_ARGS, collected_ids, failing_ids, skip_sites, skipped_more,
 )
 from adversary_gate.verifiers.strength import (
+    _first_few,
     DEFAULT_CONFIDENCE,
     DEFAULT_MAX_MUTANTS,
     classify_changes,
@@ -347,7 +348,7 @@ def _only_appends_tests(baseline: Path, patch: Path, rel: str) -> bool:
             known.update((alias.asname or alias.name).split(".")[0] for alias in node.names)
     return bool(added.body) and all(
         isinstance(node, ast.FunctionDef) and not node.decorator_list
-        and node.name.startswith("test") and node.name not in known
+        and node.name.startswith("test") and node.name not in known and not acts_on_import(node, {})
         for node in added.body
     ) and len({node.name for node in added.body}) == len(added.body)
 
@@ -547,12 +548,11 @@ def _reason(decision, verdicts, decisive, full_codes, args, *, coverage_ratio=No
                 f"below the {args.suite_strength_floor:.2f} floor{tally}{small}"
             )
     if decisive is not None:
-        missed = (mutation or {}).get("survivors") or []
+        missed = (mutation or {}).get("survivors")
         if decision is Decision.MERGE and missed:
             # Within what the floor allows, and still worth a look (4.2.0).
             return (f"{decisive.reason}; {len(missed)} mutant(s) no claim noticed, within the floor: "
-                    + ", ".join(str(where) for where in missed[:5])
-                    + (f" (+{len(missed) - 5} more)" if len(missed) > 5 else ""))
+                    + _first_few(missed))
         return decisive.reason
     return (
         "no claim to verify: discovery found no test that executed a "

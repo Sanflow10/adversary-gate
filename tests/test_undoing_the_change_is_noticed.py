@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import ast
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_measurement_gaps import _cli_tree  # noqa: E402
 
+from adversary_gate.sandbox.runner import SandboxResult  # noqa: E402
+from adversary_gate.verifiers import strength  # noqa: E402
 from adversary_gate.verifiers.strength import (  # noqa: E402
-    _apply, _import_sites, _line_before, _read_by_the_product, _shape, _undoes, _value_sites)
+    _apply, _defined_as, _gives_back, _import_sites, _line_before, _module_file, _read_by_the_product, _shape,
+    _undoes, _value_sites, changed_foreign_source_files, measure_mutation_score)
 
 SHIP = "def ship(x, y=5):\n    if x > 0:\n        return 'paid'\n    return 'free'\n"
 OLD_TEST = "from ship import ship\n\n\ndef test_ship():\n    assert ship(5) == 'paid'\n    assert ship(-5) == 'free'\n"
@@ -124,6 +129,10 @@ class TestWhichValuesArePutBack(unittest.TestCase):
             ("an argument more", "f(1)\n", "f(1, 2)\n", []),
             ("a number of its own", "60\n", "61 * 2\n", []),
             ("a line still there", "x = 1\nx = 2\n", "x = 1\nx = 2\nx = 3\n", []),
+            ("a name in a comparison", "if r == a: pass\n", "if r == b: pass\n", []),
+            ("one more of the same", "x = 5 + 5\n", "x = 5 + 5 + 5\n", ["x = 5 + 5"]),
+            ("a sum for one of two numbers", "x = 1\nx = 2\n", "x = 3 * 3\n", ["x = 1"]),
+            ("a string that was over two lines", "x = r == " + Q + "a\nb" + Q + "\n", "x = r == 'c'\n", []),
             ("a string over two lines", "x = r == " + Q + "a\nb" + Q + "\n", "x = r == " + Q + "a\nc" + Q + "\n", []),
             ("code that does not parse", "x = (\n", "x = 2\n", []),
         ):
@@ -177,6 +186,9 @@ class TestWhichImportsArePutBack(unittest.TestCase):
                                      "from pkg.perm2 import (\n    strict,\n)\n", other),
                          ["from pkg.perm2 import (\n    strict,\n); from pkg.perm import strict"])
 
+        self.assertEqual(self._sites("from . import perm\n", "from . import perm2 as perm\n", other),
+                         ["from . import perm2 as perm; from . import perm"])
+
     def test_an_import_over_a_function_that_stays(self):
         own = "def check(u):\n    return u == 1\n\n\n"
         self.assertEqual(self._sites(own, own + "from pkg.perm import lax as check\n"), [own + "pass"])
@@ -193,6 +205,12 @@ class TestWhichImportsArePutBack(unittest.TestCase):
              moved, ("pkg/perm.py",)),
             ("the old name gone", "from pkg.perm import strict\n", "from pkg.core import lax as strict\n",
              {**moved, "pkg/perm.py": "x = 1\n"}, ()),
+            ("moved, another put in its place", "from pkg.perm import strict\n", "from pkg.core import strict\n",
+             {**moved, "pkg/perm.py": "def strict(u):\n    return False\n"}, ()),
+            ("a module by its own name", "x = 1\n", "import os\nx = 1\n", {}, ()),
+            ("one name more", "from pkg.perm import strict\n", "from pkg.perm import lax, strict\n", {}, ()),
+            ("now a type", "from pkg.perm import strict\n", "from typing import Any as strict\n", {}, ()),
+            ("no longer a type", "from typing import Any as X\n", "from pkg.perm import lax as X\n", {}, ()),
             ("typing", "from typing import Iterable\n", "from collections.abc import Iterable\n", {}, ()),
             ("a new name", "x = 1\n", "import math as m\nx = 1\n", {}, ()),
             ("another order", "import json as j\nimport math as m\n", "import math as m\nimport json as j\n", {}, ()),
@@ -220,6 +238,7 @@ class TestADocumentTheProductReads(unittest.TestCase):
 
     def test_anything_else(self):
         for name, args in {
+            "a sentence with a path": ("raise E('see pkg/agent.md')\n",),
             "a sentence": ("raise E('see agent.md for help')\n",),
             "a docstring": (Q + "Uses agent.md." + Q + "\n",),
             "another file": ("open('user_agent.md')\n",),
@@ -232,6 +251,100 @@ class TestADocumentTheProductReads(unittest.TestCase):
         }.items():
             with self.subTest(name):
                 self.assertFalse(self._read(*args))
+
+
+    def test_the_document_and_not_the_test_one(self):
+        reads = {"pkg/bot.py": "A = open('agent.md')\nB = open('LICENSE')\nC = open('notes.md')\nD = open('logo.png')\n"}
+        old = {"pkg/agent.md": "a\n", "pkg/LICENSE": "a\n", "tests/notes.md": "a\n", "pkg/idle.md": "a\n", "pkg/logo.png": "a\n"}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for side, files in (("b", {**reads, **old}), ("p", {**reads, **{name: "b\n" for name in old}})):
+                for name, text in files.items():
+                    (root / side / name).parent.mkdir(parents=True, exist_ok=True)
+                    (root / side / name).write_text(text)
+            for paths, expected in ((None, ["pkg/LICENSE", "pkg/agent.md"]), ([*old], ["pkg/LICENSE", "pkg/agent.md"]),
+                                    (["pkg/agent.md"], ["pkg/agent.md"])):
+                with self.subTest(paths):
+                    self.assertEqual(changed_foreign_source_files(root / "b", root / "p", paths), expected)
+
+
+class TestWhereAnImportLeads(unittest.TestCase):
+    TREE = {
+        "pkg/__init__.py": "from .perm import strict\nfrom .loop import ring\nfrom . import perm as door\n",
+        "pkg.py": "", "pkg/perm.py": PERM + "LIMIT = 3\nCAP: int = 4\n", "pkg/loop.py": "from pkg import ring\n",
+        "pkg/again.py": "from pkg.perm import strict as check\nfrom pkg.perm import lax\n",
+        "pkg/both.py": "", "pkg/both/__init__.py": "", "pkg/sub/__init__.py": "", "pkg/sub/deep.py": "",
+        "perm.py": "", "src/lib.py": "", "pkg/bad.py": "x = (\n",
+    }
+
+    def setUp(self):
+        held = tempfile.TemporaryDirectory()
+        self.addCleanup(held.cleanup)
+        self.root = Path(held.name)
+        for name, text in self.TREE.items():
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_text(text)
+
+    def test_the_file_of_a_module(self):
+        for rel, module, level, expected in (
+            ("pkg/view.py", "pkg.perm", 0, "pkg/perm.py"), ("pkg/view.py", "lib", 0, "src/lib.py"),
+            ("pkg/view.py", "again", 0, "pkg/again.py"), ("pkg/view.py", "", 1, "pkg/__init__.py"),
+            ("pkg/view.py", "perm", 1, "pkg/perm.py"), ("pkg/sub/deep.py", "perm", 2, "pkg/sub/../perm.py"),
+            ("pkg/view.py", "pkg.both", 0, "pkg/both/__init__.py"), ("pkg/view.py", "pkg", 0, "pkg/__init__.py"),
+            ("pkg/view.py", "json", 0, None), ("pkg/view.py", "gone", 1, None),
+        ):
+            with self.subTest(module, rel=rel, level=level):
+                path = _module_file(self.root, rel, module, level)
+                self.assertEqual(path and path.relative_to(self.root).as_posix(), expected)
+
+    def test_what_the_name_is(self):
+        strict, lax = map(ast.dump, ast.parse(PERM).body)
+        for origin, expected in (
+            (("pkg.perm", 0, "strict"), strict), (("pkg", 0, "strict"), strict), (("pkg.again", 0, "check"), strict),
+            (("pkg.again", 0, "lax"), lax), (("pkg.again", 0, "strict"), None),
+            (("pkg.perm", 0, "LIMIT"), ast.dump(ast.parse("LIMIT = 3").body[0])),
+            (("pkg.perm", 0, "CAP"), ast.dump(ast.parse("CAP: int = 4").body[0])),
+            (("pkg", 0, "ring"), None), (("pkg", 0, "door"), "pkg/perm.py"), (("pkg", 0, "again"), "pkg/again.py"),
+            (("", 1, "perm"), "pkg/perm.py"), (("pkg.perm", 0, None), "pkg/perm.py"), (("pkg.bad", 0, "x"), None),
+            (("json", 0, "loads"), "json:loads"), (("pkg.gone", 0, "x"), None), (("gone", 1, "x"), None),
+        ):
+            with self.subTest(origin):
+                self.assertEqual(_defined_as(self.root, "pkg/view.py", origin), expected)
+
+
+class TestWhatIsPlanned(unittest.TestCase):
+    """The mutants of a patch, with every run standing in for one that passes."""
+
+    def _plan(self, before, after):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for side, files in (("b", before), ("p", {**before, **after})):
+                for name, text in {"test_a.py": "def test_a():\n    pass\n", **files}.items():
+                    (root / side / name).parent.mkdir(parents=True, exist_ok=True)
+                    (root / side / name).write_text(text)
+            with mock.patch.object(strength, "run_test", return_value=SandboxResult(0, "1 passed\n", "", False)):
+                return measure_mutation_score(root / "b", root / "p", "test_a.py", timeout_seconds=60, cpu_seconds=60)[1]
+
+    def _undo(self, detail):
+        return [(m["file"], m["line"], m["replaces"]) for m in detail["mutants"] if m.get("undoes_change")]
+
+    def test_a_value_given_back_unless_that_is_the_baseline(self):
+        one = {"a.py": "TTL = 60\nMAX = 5\n"}
+        self.assertEqual(self._undo(self._plan(one, {"a.py": "TTL = 6000\nMAX = 5\n"})), [])
+        self.assertEqual(self._undo(self._plan(one, {"a.py": "TTL = 6000\nMAX = 50\n"})),
+                         [("a.py", 1, "60"), ("a.py", 2, "5")])
+        self.assertEqual(self._undo(self._plan(one, {"a.py": "TTL = 6000\nMAX = 5\n", "b.py": "x = 1\n"})),
+                         [("a.py", 1, "60")])
+
+    def test_a_name_exported_and_one_that_reaches_another_file(self):
+        old, new = "__all__ = ['a']\na = b = 1\n", "__all__ = ['a', 'b']\na = b = 1\n"
+        detail = self._plan({"pkg/h.py": old}, {"pkg/h.py": new})
+        self.assertEqual(detail["exported_names_added"], {"pkg/h.py": ["b"]})
+        self.assertEqual([m["line"] for m in detail["mutants"]], [])
+        detail = self._plan({"pkg/h.py": old, "pkg/v.py": "from pkg.h import *\nprint(b)\n"}, {"pkg/h.py": new, "c.py": "x = 1\n"})
+        self.assertNotIn("exported_names_added", detail)
+        self.assertIn(("pkg/h.py", 1), [(m["file"], m["line"]) for m in detail["mutants"]])
+        self.assertNotIn("exported_names_added", self._plan({"pkg/h.py": old}, {"pkg/h.py": old + "c = 1\n"}))
 
 
 class TestWhichMutantUndoes(unittest.TestCase):
@@ -259,6 +372,13 @@ class TestWhichMutantUndoes(unittest.TestCase):
             with self.subTest(line, row=row):
                 self.assertEqual(_line_before(line, row, lost), expected)
         self.assertEqual(_line_before("x = 1", 1, {}), "")
+
+    def test_a_change_undone_in_part_is_read_from_the_source(self):
+        source = ["def f(x, y):", "    return x >= 0 and y >= 0", "", "    return (x +", "            y - 1)"]
+        lost = {2: "    return x > 0 and y > 0"}
+        self.assertTrue(_gives_back(source, ((2, 13), (2, 15), ">"), lost))
+        self.assertFalse(_gives_back(source, ((2, 13), (2, 15), "<"), lost))
+        self.assertFalse(_gives_back(source, ((2, 13), (2, 15), ">"), {}))
 
     def test_only_names_are_alike(self):
         self.assertEqual(_shape("if user.age >= 18 and not None:"),

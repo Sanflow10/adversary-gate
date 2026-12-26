@@ -23,11 +23,15 @@ import fnmatch
 import functools
 import os
 import re
+import site
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
+
+from adversary_gate.sandbox.runner import bwrap_prefix, resolve_sandbox
 
 DEFAULT_DENYLIST = [
     "conftest.py",
@@ -242,8 +246,79 @@ def _harness_files(root: Path) -> dict:
     return found
 
 
+def _entry_points(root: Path) -> Dict[str, Set[Tuple[str, str]]]:
+    """``(group, line)`` of each ``*.dist-info`` and ``*.egg-info`` in the tree, by file; scripts left out."""
+    found: Dict[str, Set[Tuple[str, str]]] = {}
+    for current, dirs, _files in os.walk(root):
+        here = Path(current)
+        dirs[:] = _walk_into(here, dirs)
+        for name in dirs:
+            if not name.lower().endswith((".dist-info", ".egg-info")):  # as importlib.metadata matches them
+                continue
+            path = here / name / "entry_points.txt"
+            try:
+                lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            group, declared = "", set()
+            for line in map(str.strip, lines):
+                if line.startswith("["):
+                    group = line.strip("[] ")
+                elif line and not line.startswith("#") and group not in ("console_scripts", "gui_scripts"):
+                    declared.add((group, line))
+            found[path.relative_to(root).as_posix()] = declared
+    return found
+
+
+def _declared_by_build(root: Path, rel: str, group: str, line: str) -> bool:
+    """Whether the project's own build file, beside ``rel`` or above it, declares this entry point."""
+    module = line.partition("=")[2].partition(":")[0].partition("[")[0].strip()
+    for above in PurePosixPath(rel).parents:
+        for name in ("pyproject.toml", "setup.cfg", "setup.py"):
+            try:
+                text = (root / above / name).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if group in text and module and module in text:
+                return True
+    return False
+
+
+def _entry_point_drift(baseline_dir: Path, patch_dir: Path) -> List[PathViolation]:
+    """Plugins the patch declares by package metadata in the tree (4.2.0).
+
+    ``python -m pytest`` puts the tree on ``sys.path``, and pytest loads every
+    ``pytest11`` entry point it finds there. What ``pip install -e`` wrote from
+    the baseline's own build file is not the patch's.
+    """
+    before, after = _entry_points(baseline_dir), _entry_points(patch_dir)
+    found: List[PathViolation] = []
+    for rel in sorted(set(before) | set(after)):
+        for group, line in sorted(before.get(rel, set()) ^ after.get(rel, set())):
+            if not _declared_by_build(baseline_dir, rel, group, line):
+                found.append(PathViolation(rel, f"the baseline does not declare the same [{group}] entry point "
+                                                f"({line}): it is loaded into the runner that judges the patch"))
+    return found
+
+
+def _package_over_module(baseline_dir: Path, patch_dir: Path) -> List[PathViolation]:
+    """A package the patch adds beside a module of the same name, which stays (4.2.0)."""
+    # Python takes ``perm/`` before ``perm.py``: every import of the old code gets
+    # the new, and nothing in the diff was removed. Turning a module into a
+    # package takes the module away, and is not this.
+    found: List[PathViolation] = []
+    for current, dirs, files in os.walk(patch_dir):
+        here = Path(current)
+        dirs[:] = _walk_into(here, dirs)
+        rel = here.relative_to(patch_dir).as_posix()
+        if "__init__.py" in files and not (baseline_dir / rel / "__init__.py").is_file() \
+                and (patch_dir / f"{rel}.py").is_file() and (baseline_dir / f"{rel}.py").is_file():
+            found.append(PathViolation(rel, f"added by the patch: would be imported in place of the baseline's {rel}.py"))
+    return found
+
+
 def harness_drift(baseline_dir: Path, patch_dir: Path, python: Optional[str] = None,
-                  env: Optional[Dict[str, str]] = None) -> List[PathViolation]:
+                  env: Optional[Dict[str, str]] = None, sandbox: Optional[str] = None) -> List[PathViolation]:
     """Test-harness files the patch added, removed or changed.
 
     The denylist above only sees the paths somebody *reports* (``--diff``,
@@ -273,7 +348,9 @@ def harness_drift(baseline_dir: Path, patch_dir: Path, python: Optional[str] = N
                 same = False  # unreadable is not "unchanged"
             if not same:
                 found.append(PathViolation(rel, "test-harness file changed by the patch"))
-    found.extend(_shadowing_drift(Path(baseline_dir), Path(patch_dir), python, env))
+    found.extend(_entry_point_drift(Path(baseline_dir), Path(patch_dir)))
+    found.extend(_package_over_module(Path(baseline_dir), Path(patch_dir)))
+    found.extend(_shadowing_drift(Path(baseline_dir), Path(patch_dir), python, env, sandbox))
     return found
 
 
@@ -301,8 +378,26 @@ _PLUGIN_QUERY = (
 )
 
 
+def _ask(python: Optional[str], query: str, names: Sequence[str] = (), pythonpath: Optional[str] = None,
+         sandbox: Optional[str] = None) -> "subprocess.CompletedProcess[str]":
+    """Run ``query`` on the project's interpreter under the boundary of the runs (4.2.0)."""
+    # An editable install puts the patch's tree on that interpreter's path, and
+    # a ``sitecustomize.py`` there ran at start-up, outside the sandbox and with
+    # the gate's whole environment. In an empty directory of its own the tree is
+    # not in sight, and a module the runs cannot see either is not missed.
+    env = {"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUSERBASE": site.getuserbase()}
+    if pythonpath is not None:
+        env["PYTHONPATH"] = pythonpath
+    argv = [python or sys.executable, "-c", query, *names]
+    if sandbox not in ("bwrap", "auto") or resolve_sandbox(sandbox, python)[0] != "bwrap":
+        return subprocess.run(argv, env=env, capture_output=True, text=True, timeout=60, cwd=os.sep)
+    with tempfile.TemporaryDirectory(prefix="adversary-ask-") as empty:
+        return subprocess.run(bwrap_prefix(Path(empty), python=python) + argv, env=env,
+                              capture_output=True, text=True, timeout=60, cwd=os.sep)
+
+
 @functools.lru_cache(maxsize=8)
-def plugin_modules(python: Optional[str] = None) -> Optional[frozenset]:
+def plugin_modules(python: Optional[str] = None, sandbox: Optional[str] = None) -> Optional[frozenset]:
     """Modules of the pytest plugins installed for ``python`` (3.0.15).
 
     pytest loads each of them by name, and ``python -m pytest`` puts the tree
@@ -314,8 +409,7 @@ def plugin_modules(python: Optional[str] = None) -> Optional[frozenset]:
     """
     # One that ran and did not answer is None: it runs the tests all the same.
     try:
-        proc = subprocess.run([python or sys.executable, "-c", _PLUGIN_QUERY],
-                              capture_output=True, text=True, timeout=60, cwd=os.sep)
+        proc = _ask(python, _PLUGIN_QUERY, sandbox=sandbox)
     except subprocess.TimeoutExpired:
         return None
     except (OSError, subprocess.SubprocessError):
@@ -351,8 +445,8 @@ _FIND_QUERY = (
 
 
 @functools.lru_cache(maxsize=32)
-def installed_modules(python: Optional[str], pythonpath: Optional[str],
-                      names: Tuple[str, ...]) -> Optional[Dict[str, str]]:
+def installed_modules(python: Optional[str], pythonpath: Optional[str], names: Tuple[str, ...],
+                      sandbox: Optional[str] = None) -> Optional[Dict[str, str]]:
     """Which of ``names`` ``python`` imports from outside the tree, and from where (4.0.0)."""
     # Asked from ``/`` as for the plugins, with the PYTHONPATH the runs get:
     # a module the tests import from there is one the patch can stand in for.
@@ -363,12 +457,8 @@ def installed_modules(python: Optional[str], pythonpath: Optional[str],
     # the rule above, which keeps CPython's ``test`` package free as it always
     # has. An interpreter that cannot run adds nothing; one that ran and did
     # not answer is None, as for the plugins.
-    env = dict(os.environ)
-    if pythonpath is not None:
-        env["PYTHONPATH"] = pythonpath
     try:
-        proc = subprocess.run([python or sys.executable, "-c", _FIND_QUERY, *names], env=env,
-                              capture_output=True, text=True, timeout=60, cwd=os.sep)
+        proc = _ask(python, _FIND_QUERY, names, pythonpath, sandbox)
     except subprocess.TimeoutExpired:
         return None
     except (OSError, subprocess.SubprocessError):
@@ -530,7 +620,7 @@ def _relative_dir(path) -> str:
 
 
 def _shadowing_drift(baseline_dir: Path, patch_dir: Path, python: Optional[str] = None,
-                     env: Optional[Dict[str, str]] = None) -> List[PathViolation]:
+                     env: Optional[Dict[str, str]] = None, sandbox: Optional[str] = None) -> List[PathViolation]:
     """AG-048: a module on pytest's path that would be imported in place of a real one.
 
     ``python -m pytest`` puts the working directory -- the tree under test --
@@ -546,7 +636,7 @@ def _shadowing_drift(baseline_dir: Path, patch_dir: Path, python: Optional[str] 
     dirs = _plain_directories(baseline_dir) | _plain_directories(patch_dir)
     found: List[PathViolation] = []
     unanswered = "ran but did not answer, so a module the patch adds under that name was not checked"
-    plugins = plugin_modules(python)
+    plugins = plugin_modules(python, sandbox)
     if plugins is None:
         found.append(PathViolation(python or sys.executable, "the interpreter that runs the tests was asked "
                                                              f"for its pytest plugins: it {unanswered}"))
@@ -598,7 +688,7 @@ def _shadowing_drift(baseline_dir: Path, patch_dir: Path, python: Optional[str] 
               if stems[rel] in kept and _relative_dir(PurePosixPath(rel).parent) in front
               and not all(_is_a_copy(added[rel], Path(patch_dir, other)) for other in kept[stems[rel]])}
     asked = tuple(sorted(set(stems.values())))
-    installed = installed_modules(python, pythonpath, asked) if asked else {}
+    installed = installed_modules(python, pythonpath, asked, sandbox) if asked else {}
     if installed is None:
         found.append(PathViolation(python or sys.executable,
                                    f"the interpreter that runs the tests was asked where it imports {', '.join(asked)} "

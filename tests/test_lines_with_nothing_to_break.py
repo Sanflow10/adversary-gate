@@ -68,6 +68,7 @@ class ANameAddedToAll(unittest.TestCase):
             ("two stars, a value", {"pkg/view.py": "from pkg.auth import *\n" + star, "pkg/auth.py": "allowed = {1}\n"}),
             ("a registry", {"pkg/api.py": "from pkg import helpers\nfor n in helpers.__all__:\n    offer(n)\n"}),
             ("a registry by text", {"pkg/api.py": "offer(getattr(mod, '__all__'))\n"}),
+            ("a registry by another name", {"pkg/api.py": "from pkg import helpers\nNAMES = helpers.__all__\n"}),
             ("a file nobody can read", {"pkg/view.py": star + "print 1\n"}),
         ):
             with self.subTest(name):
@@ -83,6 +84,8 @@ class ANameAddedToAll(unittest.TestCase):
             ("a list made of lists", {"pkg/__init__.py": "from . import helpers\n__all__ = ['x']\n"
                                                          "__all__ += helpers.__all__\n"}),
             ("the name in a file with no star", {"pkg/view.py": "def allowed(u):\n    return 2 * u\n"}),
+            ("the name imported, and a product", {"pkg/view.py": "from pkg.helpers import allowed\nx = 2 * 3\nallowed(x)\n"}),
+            ("a file nobody can read, with no star", {"pkg/view.py": "print 1\n"}),
             ("a hidden folder", {".venv/lib/x.py": "def allowed(u):\n    pass\n\n\nfrom pkg.helpers import *\n"}),
         ):
             with self.subTest(name):

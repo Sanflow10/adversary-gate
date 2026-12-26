@@ -437,14 +437,14 @@ def _never_run_rows(text: str) -> set[int]:
         inert = list(node.body[-1:]) if "overload" in decorators else []
         inert = [s for s in inert if isinstance(s, ast.Expr)
                  and isinstance(s.value, ast.Constant) and s.value.value is Ellipsis]
-        plain = decorators <= _KEEPS_DOCSTRING_TEXT
+        plain = not decorators - _KEEPS_DOCSTRING_TEXT
         if isinstance(node, ast.ClassDef):
             plain = plain and not node.keywords and all(
                 _last_name(b) in _PLAIN_BASES or hasattr(builtins, _last_name(b)) for b in node.bases)
         if plain and ast.get_docstring(node, clean=False) is not None:
             inert.append(node.body[0])
         for part in inert:
-            last = part.end_lineno or part.lineno
+            last: int = part.end_lineno  # type: ignore[assignment]
             before = lines[part.lineno - 1][:part.col_offset].strip()
             after = lines[last - 1][part.end_col_offset:].strip()
             rows |= set(range(part.lineno, last + 1))

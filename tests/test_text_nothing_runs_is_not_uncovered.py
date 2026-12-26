@@ -3,11 +3,15 @@
 
 """Docstrings, ``@overload`` stubs and idle ``.pyi`` files are not code a test failed to run."""
 
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from adversary_gate.verifiers.coverage import covered_diff_ratio, uncovered_lines
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_measurement_gaps import _cli_tree  # noqa: E402
+
+from adversary_gate.verifiers.coverage import _reads_docstrings, covered_diff_ratio, uncovered_lines
 from adversary_gate.verifiers.strength import _runs_text, changed_foreign_source_files
 
 DOCUMENTED = 'def rate(x):\n    """Twice x.\n\n    More about it.\n    """\n    return x * 2\n'
@@ -41,6 +45,15 @@ class TextNothingRuns(unittest.TestCase):
         # Row 3 is blank, and was already left out.
         self.assertEqual(got.excluded_text_lines, {"app.py": (2, 4, 5)})
         self.assertEqual(self.missing, {})
+        self.assertFalse(got.unmeasured)
+
+    def test_a_file_that_does_not_parse_has_no_docstring(self):
+        self.measure({"app.py": "def (\n"}, [])
+        self.assertEqual(self.missing, {"app.py": [1]})
+        self.assertTrue(_reads_docstrings("print rate.__doc__\n"))
+
+    def test_a_patch_of_tests_alone_is_measured(self):
+        self.assertFalse(self.measure({"tests/test_app.py": "def test_a():\n    pass\n"}, []).unmeasured)
 
     def test_code_beside_it_that_did_not_run_still_counts(self):
         got = self.measure({"app.py": DOCUMENTED}, [1])
@@ -68,7 +81,8 @@ class TextNothingRuns(unittest.TestCase):
 
     def test_a_docstring_the_code_reads_counts(self):
         for reader in ("print(rate.__doc__)\n", "import inspect\nprint(inspect.getdoc(rate))\n",
-                       "from docopt import docopt\n", "rate.__doc__ = exec(rate.__doc__)\n"):
+                       "from docopt import docopt\n", "HELP = rate.__doc__\n", "page.text = rate.__doc__\n",
+                       "rate.__doc__ = exec(rate.__doc__)\n"):
             with self.subTest(reader=reader):
                 self.measure({"app.py": DOCUMENTED + reader}, range(6, 12))
                 self.assertIn(2, self.missing["app.py"])
@@ -100,8 +114,10 @@ class TextNothingRuns(unittest.TestCase):
             with self.subTest(head=head):
                 self.measure({"app.py": f"{head}\ndef f(x):\n    ...\n"}, [1, 2])
                 self.assertEqual(self.missing, {"app.py": [3]} if counts else {})
-        self.measure({"app.py": "@overload\ndef f(x):\n    g()\n"}, [1, 2])
-        self.assertEqual(self.missing, {"app.py": [3]})
+        for body in ("g()", "0"):
+            with self.subTest(body=body):
+                self.measure({"app.py": f"@overload\ndef f(x):\n    {body}\n"}, [1, 2])
+                self.assertEqual(self.missing, {"app.py": [3]})
 
     def test_a_patch_of_docstrings_alone_measures_nothing(self):
         text = 'def rate(x):\n    """New."""\n    return x\n'
@@ -111,6 +127,11 @@ class TextNothingRuns(unittest.TestCase):
             diff = "--- a/app.py\n+++ b/app.py\n@@ -2 +2 @@\n-    \"\"\"Old.\"\"\"\n+    \"\"\"New.\"\"\"\n"
             got = covered_diff_ratio(diff, {"files": {}}, source_root=root)
         self.assertIsNone(got.ratio)
+        with tempfile.TemporaryDirectory() as directory:
+            _, payload = _cli_tree(Path(directory), {"app.py": text.replace("New", "Old")}, {
+                "app.py": text, "test_app.py": "def test_a():\n    pass\n"}, ["test_app.py::test_a"])
+        self.assertIn("the diff changes no source line, only documents, docstrings",
+                      payload["diff_coverage"]["note"])
 
     def test_without_the_source_every_line_counts(self):
         got = covered_diff_ratio(_diff({"app.py": DOCUMENTED}), {"files": {"app.py": {"executed_lines": [1, 6]}}})

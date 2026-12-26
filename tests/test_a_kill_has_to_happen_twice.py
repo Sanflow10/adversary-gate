@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -22,7 +23,7 @@ STOPPED = SandboxResult(-9, "", "", False)
 
 
 class TestAKillHasToHappenTwice(unittest.TestCase):
-    def _measure(self, answers=lambda run, only: None, claims=WEAK, **kwargs):
+    def _measure(self, answers=lambda run, only: None, claims=WEAK, oracle=None, **kwargs):
         """``answers(run, only)`` stands in for a mutant's run, or None to run it for real."""
         real, seen, asked = strength.run_test, {}, []
 
@@ -42,6 +43,10 @@ class TestAKillHasToHappenTwice(unittest.TestCase):
                 (root / side).mkdir()
                 (root / side / "calc.py").write_text(code)
                 (root / side / "test_calc.py").write_text(claims)
+            if oracle:
+                shutil.copytree(root / "patch", root / "oracle")
+                (root / "oracle" / "test_calc.py").write_text(oracle)
+                kwargs.update(oracle_dir=root / "oracle", oracle_targets=["test_calc.py::test_fee"])
             with mock.patch.object(strength, "run_test", side_effect=run):
                 score, detail = measure_mutation_score(
                     root / "baseline", root / "patch", "test_calc.py",
@@ -54,8 +59,9 @@ class TestAKillHasToHappenTwice(unittest.TestCase):
         return {(m["result"], m.get("first_exit_code"), m.get("exit_code")) for m in mutants}
 
     def test_nothing_is_killed_by_a_claim_that_checks_nothing(self):
-        _, mutants, _ = self._measure()
+        _, mutants, asked = self._measure()
         self.assertEqual(self._results(mutants), {("survived", None, None)})
+        self.assertEqual(asked, [None] * len(mutants))  # nothing failed, nothing is asked again
 
     def test_a_failure_that_does_not_come_back_is_a_survivor(self):
         _, mutants, asked = self._measure(
@@ -70,6 +76,12 @@ class TestAKillHasToHappenTwice(unittest.TestCase):
         self.assertEqual(asked, [None] * len(mutants) + [["test_calc.py::test_fee"]] * len(mutants))
         self.assertEqual(score.mutants_killed, score.mutants_total)
 
+    def test_the_baselines_copy_of_the_claim_counts_too(self):
+        # The patch's copy checks nothing; the baseline's fails, and one more run of each says so.
+        _, mutants, asked = self._measure(oracle=STRONG)
+        self.assertEqual({m["result"] for m in mutants}, {"killed"}, mutants)
+        self.assertEqual(len(asked), 3 * len(mutants))
+
     def test_a_failure_only_the_whole_run_shows_is_a_kill(self):
         # A test that fails only after another one: alone it passes.
         _, mutants, _ = self._measure(
@@ -80,6 +92,11 @@ class TestAKillHasToHappenTwice(unittest.TestCase):
     def test_a_failure_with_no_name_runs_every_claim_again(self):
         _, mutants, asked = self._measure(lambda run, only: SandboxResult(1, "1 failed", "", False))
         self.assertEqual(self._results(mutants), {("killed", None, None)})
+        self.assertEqual(set(map(str, asked)), {"None"})
+
+    def test_a_failure_of_a_test_that_is_no_claim_runs_every_claim_again(self):
+        other = SandboxResult(1, FAILED.replace("test_fee", "test_other"), "", False)
+        _, mutants, asked = self._measure(lambda run, only: other, test_id="test_fee")
         self.assertEqual(set(map(str, asked)), {"None"})
 
     def test_a_process_stopped_from_outside_is_asked_again(self):

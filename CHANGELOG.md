@@ -65,7 +65,7 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
   already there, it read as "rewrote or deleted tests the baseline shipped" and
   went to a person. Now it does not, when taking the added code away leaves the
   baseline's file and nothing added rebinds a name the old tests use or runs by
-  itself (`setUp`, a fixture, a hook). Of 112 pull requests to four open-source
+  itself (`setUp`, a fixture, a hook, a call made while the file is imported). Of 112 pull requests to four open-source
   projects, 30 pass this check; 4 did. An edit inside an old test, even one more
   case or assert, still goes to a person.
 - **A bare `try:` is not a line no mutant broke.** Its body and its `except` are
@@ -97,6 +97,18 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
 - **A process stopped from outside is not a kill.** A test run ended by
   `SIGKILL`, as Linux does when memory runs out, was counted like one that hit
   `--cpu-seconds`. It is run again, and never counts if it is stopped again.
+- **Package metadata in the tree is part of the test harness.** Entry points in
+  a `*.dist-info` or `*.egg-info` that the baseline does not have go to a
+  person, and the reason names them. What an editable install writes from the
+  baseline's own build file does not, and neither do console scripts.
+- **A package added beside a module of the same name goes to a person.** Python
+  imports the package, so the module the diff leaves untouched is no longer
+  used. Turning a module into a package, which removes the module, is judged as
+  before.
+- **The project's interpreter is asked about its plugins inside the sandbox.**
+  The two questions the gate asks it before the runs were asked outside, with
+  the gate's whole environment. They now get the same sandbox as the tests and
+  the same minimal environment.
 
 ## [4.1.1] — 2026-12-26
 

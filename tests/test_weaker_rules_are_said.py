@@ -6,10 +6,12 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_measurement_gaps import _cli_tree  # noqa: E402
 
+from adversary_gate import cli  # noqa: E402
 from adversary_gate.cli import _weakened, build_parser  # noqa: E402
 
 BASE = {"calc.py": "def f(a, b, c):\n    return a - b\n",
@@ -49,6 +51,20 @@ class TestWeakerRulesAreSaid(unittest.TestCase):
         self.assertIn("--coverage-floor 0.5 (default 0.8)", payload["weakened_rules"])
         self.assertTrue(payload["reason"].endswith(
             "; under weaker rules than the default: " + ", ".join(payload["weakened_rules"])), payload["reason"])
+
+    def test_the_default_rules_are_not_mentioned(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(cli, "_weakened", return_value=[]):
+            _, payload = _cli_tree(Path(directory), BASE, PATCH, ["test_new.py::test_new"])
+        self.assertEqual((payload["decision"], payload["weakened_rules"]), ("merge", []), payload["reason"])
+        self.assertNotIn("under weaker rules", payload["reason"])
+
+    def test_only_a_merge_is_qualified(self):
+        weak = {**PATCH, "test_new.py": PATCH["test_new.py"].split("    assert")[0] + "    assert f(2, 3, 5)\n"}
+        with tempfile.TemporaryDirectory() as directory:
+            _, payload = _cli_tree(Path(directory), BASE, weak, ["test_new.py::test_new"], "--coverage-floor", "0.5")
+        self.assertEqual(payload["decision"], "inconclusive", payload["reason"])
+        self.assertTrue(payload["weakened_rules"])
+        self.assertNotIn("under weaker rules", payload["reason"])
 
 
 if __name__ == "__main__":

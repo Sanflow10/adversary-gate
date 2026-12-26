@@ -33,6 +33,49 @@ _PLAIN_BASES = frozenset({
 _READS_NAMES = frozenset({"globals", "locals", "vars", "dir", "eval", "exec", "getmembers"})
 
 
+#: What an added test may call while its file is being imported: these build a value.
+_BUILDS_A_VALUE = ("pytest.", "unittest.mock.", "hypothesis.", "datetime.", "decimal.", "fractions.",
+                   "pathlib.", "uuid.", "collections.", "re.compile", "math.")
+_BUILTIN_VALUES = frozenset({"range", "dict", "list", "tuple", "set", "frozenset", "str", "int", "float",
+                             "complex", "bool", "bytes", "bytearray", "object", "slice", "len"})
+
+
+def _on_import(node: ast.stmt) -> Iterable[ast.AST]:
+    """The parts of an added definition Python runs when it reads the file, not when the test runs."""
+    yield from node.decorator_list  # type: ignore[attr-defined]
+    if isinstance(node, _DEFS):
+        yield node.args  # defaults and annotations
+        if node.returns:
+            yield node.returns
+        return
+    yield from node.bases  # type: ignore[attr-defined]
+    for inner in node.body:  # type: ignore[attr-defined]
+        if isinstance(inner, (*_DEFS, ast.ClassDef)):
+            yield from _on_import(inner)
+        else:
+            yield inner
+
+
+def acts_on_import(node: ast.stmt, names: Dict[str, str]) -> bool:
+    """Whether an added test does more than build values before any test runs.
+
+    ``def test_n(_=setattr(shop, "allowed", ...))`` changed what every test
+    already in the file checks.
+    """
+    for part in _on_import(node):
+        for inner in ast.walk(part):
+            if isinstance(inner, (ast.Attribute, ast.Subscript)) and not isinstance(inner.ctx, ast.Load):
+                return True
+            if isinstance(inner, (ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith, ast.Import,
+                                  ast.ImportFrom, ast.Delete, ast.Await)):
+                return True
+            if isinstance(inner, ast.Call):
+                what = _dotted(inner.func, names)
+                if what not in _BUILTIN_VALUES and not what.startswith(_BUILDS_A_VALUE):
+                    return True
+    return False
+
+
 def _same(one: ast.AST, other: ast.AST) -> bool:
     return ast.dump(one) == ast.dump(other)
 
@@ -94,8 +137,8 @@ def _names_used(nodes: Iterable[ast.AST]) -> Set[str]:
                 found.add(node.arg)
             elif isinstance(node, (ast.Import, ast.ImportFrom)):
                 found.update(_bound(node))
-            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-                found.add(node.value)
+            elif isinstance(node, ast.Constant):
+                found.add(str(node.value))
     return found
 
 
@@ -117,20 +160,31 @@ class _File:
     def __init__(self, tree: ast.Module, patched: ast.Module) -> None:
         self.classes = {node.name: node for node in tree.body if isinstance(node, ast.ClassDef)}
         self.names = _imported(patched)
+        # What a call reaches: a ``def list`` of the file is not the builtin.
+        self.called = {**self.names, **{name: f"here.{name}" for name in (
+            getattr(node, "name", None) or getattr(node, "id", "") for node in ast.walk(patched)
+            if isinstance(node, (*_DEFS, ast.ClassDef)) or (
+                isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)))}}
         # A method's name is its class's business, not the module's.
         self.used = _names_used([tree]) - {
             method.name for node in ast.walk(tree) if isinstance(node, ast.ClassDef)
             for method in node.body if isinstance(method, _DEFS)}
         self.used |= {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
         self.imports = {name.split(".")[0] for name in _imported(tree).values()}
+        # Imported here and bound by nothing else: importing it again changes nothing.
+        made = {node.name for node in ast.walk(tree) if isinstance(node, (*_DEFS, ast.ClassDef))} | {
+            node.id for node in ast.walk(tree) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)}
+        self.again = {name: what for name, what in _imported(tree).items() if name not in made}
 
-    def _parents(self, node: ast.ClassDef) -> Optional[List[ast.ClassDef]]:
+    def _parents(self, node: ast.ClassDef, below: Tuple[ast.ClassDef, ...] = ()) -> Optional[List[ast.ClassDef]]:
         """The class's bases in this file, or None when one is not known."""
+        if node in below:
+            return None  # ``class A(B)`` above a second ``class B(A)``: which one is not read
         found: List[ast.ClassDef] = []
         for base in node.bases:
             name = _dotted(base, self.names)
             if name in self.classes:
-                above = self._parents(self.classes[name]) if self.classes[name] is not node else None
+                above = self._parents(self.classes[name], (*below, node))
                 if above is None:
                     return None
                 found += [self.classes[name], *above]
@@ -155,7 +209,9 @@ class _File:
         return _names_used(family)
 
     def harmless(self, node: ast.AST) -> bool:
-        """No name from outside ``node`` is bound again by it, and no odd decorator is on it."""
+        """No name from outside ``node`` is bound again by it, nothing acts on import, no odd decorator."""
+        if acts_on_import(node, self.called):  # type: ignore[arg-type]
+            return False
         for inner in ast.walk(node):
             if isinstance(inner, ast.Global):
                 return False
@@ -192,10 +248,8 @@ def _leaves_fixtures_out(baseline: Path, patch: Path, rel: str, node: ast.stmt, 
         else:
             places = [root / part for root in (patch, patch / "src", here) for part in (top, top + ".py")]
         found = [place for place in places if place.exists()]
-        if not found:
-            if top not in file.imports:
-                return False
-            continue
+        if not found and top not in file.imports:
+            return False
         for place in found:
             for source in ([place] if place.is_file() else sorted(place.rglob("*.py"))):
                 try:
@@ -246,9 +300,11 @@ def only_adds_tests(baseline: Path, patch: Path, rel: str) -> bool:
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             if not _leaves_fixtures_out(baseline, patch, rel, node, file):
                 return False
-            bound += sorted(set(_bound(node)) - set(_bound(old) if old is not None else ()))
-        elif isinstance(old, ast.ClassDef) and isinstance(node, ast.ClassDef):
-            if not _adds_methods(old, node, file):
+            what = _imported(ast.Module(body=[node], type_ignores=[]))
+            bound += sorted(name for name in set(_bound(node)) - set(_bound(old) if old is not None else ())
+                            if file.again.get(name, "") != what.get(name))
+        elif isinstance(old, ast.ClassDef):
+            if not _adds_methods(old, node, file):  # type: ignore[arg-type]
                 return False
         elif isinstance(node, (*_DEFS, ast.ClassDef)):
             if not file.harmless(node) or getattr(node, "keywords", None):

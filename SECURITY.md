@@ -51,6 +51,10 @@ under 4.0.1, and 3.0.18 and earlier the ones under 4.0.0.
 
 ## Known limitations
 
+A `MERGE` says the claims notice when the changed code breaks. It does not say
+they ask every question that matters, and no tool can infer an intention nobody
+wrote down.
+
 These are open, deliberate, and are **not** reports unless you can show one of
 them produces a `MERGE` it should not:
 
@@ -64,6 +68,11 @@ them produces a `MERGE` it should not:
   your user id, and has no seccomp profile. It is containment for opportunistic code, not
   for code written to escape. For hostile input, run the whole gate in a
   container or VM.
+- **Installing the patch runs it, before the gate does.** `pip install -e .` on
+  the patch's checkout runs its build outside the sandbox, and leaves the
+  checkout on that interpreter's path, so any later start of it can run code
+  from there. The Action starts it once or twice to find pytest and coverage.
+  Keep secrets out of the job that judges a pull request you do not trust.
 - **`self_deception_index` measures decisions, not correctness** — and on logs
   this gate wrote it is `0` by construction (AG-029). A gate that is
   confidently wrong in both directions looks identical to one that is not.
