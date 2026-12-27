@@ -33,6 +33,65 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
 
 ---
 
+## [Unreleased]
+
+The security fixes under 4.2.0, for workflows on `@v3`, with 3.0.22's
+defaults: 3.0.22 has the same wrong `MERGE`s. The other 4.2.0 changes (docstring
+lines and `.pyi` files left out of coverage, a test added in the middle of a
+file, `try:` and `__all__`, `weakened_rules`) are not here. Upgrade to 4.2 for
+them.
+
+**Before upgrading.** A patch whose change no test notices when it is undone
+gets `INCONCLUSIVE` where 3.0.22 could answer `MERGE`: add a test that tries the
+value that changed. A mutant now has to fail the tests twice, so the mutation
+step takes longer.
+
+### Fixed
+
+- **A change no test notices is not paid for by others.** When undoing what the
+  patch changed in an operator broke no test, that mutant counted as one
+  survivor among many, so `x > 0` made `x >= 0`, with zero never tried, could
+  merge beside enough tested code. So could a changed number (`TTL = 60` made
+  `TTL = 6000`), which had no mutant at all. Both are blind spots now, and the
+  answer is `INCONCLUSIVE` whatever the ratio. A `MERGE` with a survivor names it.
+- **An import that gives a name something else has to be noticed.** `from perm
+  import strict as check` made `lax as check` is covered, has no operator, and
+  could merge. The import the baseline had is put back, unless the code only
+  moved or its module is gone.
+- **A document the program reads is not only a document.** A changed `.md`,
+  `.rst` or `LICENSE` was passed over even when a module opens it, as a prompt
+  or a list of rules. Named by a product module, it goes to a person.
+- **A mutant is killed when the tests fail on it twice.** One failed run was
+  enough, so a claim that fails now and then could count as having noticed a
+  mutant it does not look at. The gate now runs the failing test again, and all
+  the claims if it passes; a mutant they pass on has survived
+  (`first_exit_code` keeps the first answer). A kill costs one more run of one
+  test.
+- **A process stopped from outside is not a kill.** A test run ended by
+  `SIGKILL`, as Linux does when memory runs out, was counted like one that hit
+  `--cpu-seconds`. It is run again, and never counts if it is stopped again.
+- **Package metadata in the tree is part of the test harness.** Entry points in
+  a `*.dist-info` or `*.egg-info` that the baseline does not have go to a
+  person, and the reason names them. What an editable install writes from the
+  baseline's own build file does not, and neither do console scripts.
+- **A package added beside a module of the same name goes to a person.** Python
+  imports the package, so the module the diff leaves untouched is no longer
+  used. Turning a module into a package, which removes the module, is judged as
+  before.
+- **The project's interpreter is asked about its plugins inside the sandbox.**
+  The two questions the gate asks it before the runs were asked outside, with
+  the gate's whole environment. They now get the same sandbox as the tests, where
+  there is one, and the same minimal environment.
+- **A test appended to an old file cannot act while the file is read.** One
+  whose default value or annotation calls into the product
+  (`def test_n(_=setattr(shop, "allowed", ...))`) changed what the tests already
+  there check, and still counted as an addition. It goes to a person.
+
+### Docs
+
+- SECURITY.md names more of what a `MERGE` does not say: code that answers only
+  the case tested, a value returned as a whole, and what installing the patch runs.
+
 ## [3.0.22] — 2026-12-26
 
 The fixes under 4.1.1, for workflows on `@v3`, with 3.0.21's defaults: they

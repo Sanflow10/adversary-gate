@@ -50,6 +50,10 @@ lists under 3.0.22; 3.0.20 and earlier also have the ones under 3.0.21; 3.0.19 a
 
 ## Known limitations
 
+A `MERGE` says the claims notice when the changed code breaks. It does not say
+they ask every question that matters, and no tool can infer an intention nobody
+wrote down.
+
 These are open, deliberate, and are **not** reports unless you can show one of
 them produces a `MERGE` it should not:
 
@@ -63,6 +67,11 @@ them produces a `MERGE` it should not:
   your user id, and has no seccomp profile. It is containment for opportunistic code, not
   for code written to escape. For hostile input, run the whole gate in a
   container or VM.
+- **Installing the patch runs it, before the gate does.** `pip install -e .` on
+  the patch's checkout runs its build outside the sandbox, and leaves the
+  checkout on that interpreter's path, so any later start of it can run code
+  from there. The Action starts it once or twice to find pytest and coverage.
+  Keep secrets out of the job that judges a pull request you do not trust.
 - **`self_deception_index` measures decisions, not correctness** — and on logs
   this gate wrote it is `0` by construction (AG-029). A gate that is
   confidently wrong in both directions looks identical to one that is not.
@@ -83,6 +92,10 @@ them produces a `MERGE` it should not:
   normalises the code's structure before comparing it can tell a mutant from
   the patch without running either. Mutation testing assumes the claims test
   behaviour; the copy narrows how far a claim that does not can go.
+- **An unstable test can still pass for a strong one, less often.** A mutant is
+  killed when the claims fail on it twice (3.0.23), which makes a chance failure
+  rare, not impossible. A claim that fails now and then is worth fixing before
+  its score is read.
 - **Only pytest and `--test-command` are executed.** There is no mutation
   adapter yet, so non-Python stacks cannot reach `MERGE` at all — that is a
   missing feature, not a bypass.
@@ -112,7 +125,16 @@ them produces a `MERGE` it should not:
 - **A line changed in place is judged as a change.** Trading one condition for
   another, or cutting part of one out, is a line the patch wrote: the claims
   have to check what it does now, and nothing asks whether they miss what it
-  did before. Read the diff of a condition.
+  did before, unless all that changed is an operator, a number or a compared
+  string (3.0.23): `return user == "root"` made `return True`, tested only with
+  `root`, still merges. Read the diff of a condition.
+- **Code that answers only the case tested passes.** `if total == 200: return
+  180` earns the `MERGE` the real discount does, when 200 is all a test asks.
+  Test more than one value, and the ones beside it.
+- **A value returned as a whole is judged as a whole.** A new
+  `return {"id": ..., "role": ...}` is broken by returning `None`, which a test
+  of `id` alone notices. That nothing checks `role` is not reported. Compare
+  whole results in tests of what a user may see.
 - **Code put back can fail for a reason the gate does not see.** A missing name
   or import is told apart from a claim that noticed (3.0.22); a dictionary key or
   a value that changed shape in the same patch is not.
