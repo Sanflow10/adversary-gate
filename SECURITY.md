@@ -131,6 +131,10 @@ them produces a `MERGE` it should not:
 - **Code that answers only the case tested passes.** `if total == 200: return
   180` earns the `MERGE` the real discount does, when 200 is all a test asks.
   Test more than one value, and the ones beside it.
+- **An error the patch discards is not reported.** `try: store.commit()` with
+  `except Exception: pass` around it merges when the tests never make the commit
+  fail, or only check that nothing was raised. Read every new `except`, and test
+  what the caller sees when the call fails.
 - **A value returned as a whole is judged as a whole.** A new
   `return {"id": ..., "role": ...}` is broken by returning `None`, which a test
   of `id` alone notices. That nothing checks `role` is not reported. Compare

@@ -41,10 +41,12 @@ lines and `.pyi` files left out of coverage, a test added in the middle of a
 file, `try:` and `__all__`, `weakened_rules`) are not here. Upgrade to 4.2 for
 them.
 
-**Before upgrading.** A patch whose change no test notices when it is undone
-gets `INCONCLUSIVE` where 3.0.22 could answer `MERGE`: add a test that tries the
-value that changed. A mutant now has to fail the tests twice, so the mutation
-step takes longer.
+**Before upgrading.** When a patch changes an operator, a number, a compared
+string or an import, and undoing that one change breaks no test, the answer is
+`INCONCLUSIVE` where 3.0.22 could say `MERGE`: add a test that tries the value
+that changed. Other changes to a line are not undone, so
+`return user == "root"` made `return True` can still merge (see SECURITY.md).
+A mutant now has to fail the tests twice, so the mutation step takes longer.
 
 ### Fixed
 
@@ -90,7 +92,8 @@ step takes longer.
 ### Docs
 
 - SECURITY.md names more of what a `MERGE` does not say: code that answers only
-  the case tested, a value returned as a whole, and what installing the patch runs.
+  the case tested, an error the patch discards, a value returned as a whole, and
+  what installing the patch runs.
 
 ## [3.0.22] — 2026-12-26
 
