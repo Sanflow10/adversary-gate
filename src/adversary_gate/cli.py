@@ -49,6 +49,7 @@ from adversary_gate.sandbox.runner import (
     RESOURCE_DEATH_MARKERS, SandboxResult, _what_was_reported, build_target, resolve_sandbox, run_test,
     summary_lines, without_colour,
 )
+from adversary_gate.verifiers.added_tests import acts_on_import
 from adversary_gate.verifiers.coverage import (
     UnparseableDiff,
     covered_diff_ratio,
@@ -318,7 +319,7 @@ def _only_appends_tests(baseline: Path, patch: Path, rel: str) -> bool:
             known.update((alias.asname or alias.name).split(".")[0] for alias in node.names)
     return bool(added.body) and all(
         isinstance(node, ast.FunctionDef) and not node.decorator_list
-        and node.name.startswith("test") and node.name not in known
+        and node.name.startswith("test") and node.name not in known and not acts_on_import(node, {})
         for node in added.body
     ) and len({node.name for node in added.body}) == len(added.body)
 
