@@ -40,6 +40,13 @@ def _args():
 
 
 class TestNoMutationRecordIsStillAnAnswer(unittest.TestCase):
+    def test_a_merge_with_no_record_keeps_the_claims_reason(self):
+        held = mock.Mock(outcome=Outcome.VERIFIED, reason="the patch fixes the test")
+        for mutation in (None, {}, {"survivors": None}, {"survivors": []}):
+            with self.subTest(mutation=mutation):
+                self.assertEqual(_reason(Decision.MERGE, [held], held, None, _args(), coverage_ratio=1.0,
+                                         mutation=mutation), "the patch fixes the test")
+
     def test_a_weak_strength_with_no_record_names_the_floor(self):
         held = [mock.Mock(outcome=Outcome.VERIFIED)]
         reason = _reason(Decision.INCONCLUSIVE, held, None, None, _args(), coverage_ratio=1.0,
