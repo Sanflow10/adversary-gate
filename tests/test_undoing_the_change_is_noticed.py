@@ -34,10 +34,10 @@ CLAIM = ("from mix import mix\nfrom ship import ship\n\n\ndef test_new():\n    a
 
 
 class TestUndoingTheChangeIsNoticed(unittest.TestCase):
-    def _run(self, ship, claim=CLAIM, extra=""):
+    def _run(self, ship, claim=CLAIM, extra="", base=SHIP):
         with tempfile.TemporaryDirectory() as directory:
             _, payload = _cli_tree(
-                Path(directory), {"ship.py": SHIP, "test_ship.py": OLD_TEST},
+                Path(directory), {"ship.py": base, "test_ship.py": OLD_TEST},
                 {"ship.py": ship, "mix.py": MIX + extra, "test_new.py": claim}, ["test_new.py::test_new"])
         return payload
 
@@ -50,6 +50,17 @@ class TestUndoingTheChangeIsNoticed(unittest.TestCase):
         self.assertIn({"action": "kill_mutant", "file": "ship.py", "line": 2, "mutation": ">",
                        "why": "this change to the patched line went unnoticed by every claim"},
                       payload["next_steps"])
+
+    def test_the_old_line_still_there_somewhere_else(self):
+        """The same line in another function, or in a text, was taken for the one that changed (3.0.23)."""
+        tax = "\n\ndef tax(x):\n    if x > 0:\n        return 1\n    return 0\n"
+        moved = SHIP.replace("x > 0", "x >= 0")
+        for name, ship in (("another function", moved + tax), ("a text", f"NOTE = {Q}\n{SHIP}{Q}\n" + moved)):
+            with self.subTest(name):
+                payload = self._run(ship, base=SHIP + tax if name == "another function" else SHIP)
+                self.assertEqual(payload["decision"], "inconclusive", payload["reason"])
+                self.assertTrue([spot for spot in payload["mutation"]["blind_spots"] if spot.endswith(" -> >")],
+                                payload["mutation"]["blind_spots"])
 
     def test_the_boundary_tried_is_merged(self):
         payload = self._run(SHIP.replace("x > 0", "x >= 0"), CLAIM + "    assert ship(0) == 'paid'\n")
@@ -111,6 +122,21 @@ class TestWhichValuesArePutBack(unittest.TestCase):
             ("a compared string", "if r == 'admin': pass\n", "if r == 'user': pass\n", ["if r == 'admin': pass"]),
             ("a string looked up", "ok = r in ('a', 'b')\n", "ok = r in ('a', 'c')\n", ["ok = r in ('a', 'b')"]),
             ("a comment beside it", "x = 60  # s\n", "x = 61  # ms\n", ["x = 60  # ms"]),
+            ("one another class still has", "class A:\n    x = 1\nclass B:\n    x = 1\n",
+             "class A:\n    x = 2\nclass B:\n    x = 1\n", ["    x = 1"]),
+            ("one a function still has", "x = 1\ndef f():\n    x = 1\n", "x = 2\ndef f():\n    x = 1\n", ["x = 1"]),
+            ("one the function around it still has", "def f():\n    x = 1\n    def g():\n        x = 1\n",
+             "def f():\n    x = 1\n    def g():\n        x = 2\n", ["        x = 1"]),
+            ("one a text has", "x = 1\n", "t = " + Q + "\nx = 1\n" + Q + "\nx = 2\n", ["x = 1"]),
+            ("one a text has, before it on the line", "x = 1\n", "t = " + Q + "\nx = 1\n" + Q + "; x = 2\n", []),
+            ("a function with another name", "def f():\n    x = 1\ndef h():\n    x = 1\n",
+             "def g():\n    x = 2\ndef h():\n    x = 1\n", ["    x = 1"]),
+            ("a line added under one that stays", "def f():\n    x = 1\n", "def f():\n    x = 1\n    x = 2\n", []),
+            ("a line added under many alike", "a()\n" + "x = 1\n" * 250,
+             "b()\n" + "x = 1\n" * 250 + "x = 2\n", []),
+            ("code that has tokens and does not parse", "x = 1 1\n", "x = 2 1\n", ["x = 1 1"]),
+            ("functions in another order", "def f():\n    x = 1\ndef g():\n    x = 2\n",
+             "def g():\n    x = 2\ndef f():\n    x = 1\n", []),
             ("the nearest line", "x = 1\ny = 0\nz = 0\nx = 2\n", "y = 0\nz = 0\nx = 3\n", ["x = 2"]),
             ("a message", "raise E('no')\n", "raise E('never')\n", []),
             ("a string in a loop", "for a in 'xy': pass\n", "for a in 'xz': pass\n", []),
