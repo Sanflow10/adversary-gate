@@ -142,6 +142,21 @@ class TestWhichValuesArePutBack(unittest.TestCase):
                 self.assertEqual([_apply(lines, *site)[site[0][0] - 1]
                                   for site in _value_sites(before, after, rows)], expected)
 
+    def test_a_sum_is_worked_out_and_never_run(self):
+        for one, other, same in (
+            ("60 * 60", "3600", True), ("1 + 2", "3", True), ("5 - 2", "3", True), ("7 / 2", "3.5", True),
+            ("7 // 2", "3", True), ("7 % 4", "3", True), ("-1", "0 - 1", True), ("-7", "0 - 7", True), ("+1", "1", True),
+            ("(1 + 2) * 3", "9", True), ("60 * 60", "60", False), ("1 / 0", "1", False), ("(1", "1", False),
+        ):
+            with self.subTest(one):
+                self.assertIs(strength._same_number(one, other), same)
+        ran: list = []
+        with mock.patch.object(strength, "ran", ran, create=True):
+            for text in ("ran.append(1)", "[ran.append(1)]", "(lambda: ran.append(1))()", "2 ** 3", "~1", "1 < 2"):
+                with self.subTest(text):
+                    self.assertFalse(strength._same_number(text, text))
+        self.assertEqual(ran, [])
+
     def test_only_the_rows_the_patch_wrote(self):
         self.assertEqual(_value_sites("x = 1\n", "x = 2\n", ()), [])
 

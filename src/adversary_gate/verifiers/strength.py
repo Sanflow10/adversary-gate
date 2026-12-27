@@ -55,6 +55,7 @@ import difflib
 import io
 import keyword
 import math
+import operator
 import os
 import re
 import secrets
@@ -72,7 +73,7 @@ from itertools import chain
 from pathlib import Path
 from statistics import NormalDist
 from types import MappingProxyType
-from typing import AbstractSet, Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import AbstractSet, Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from adversary_gate.core.exitmap import PYTEST_OK, PYTEST_TESTS_FAILED
 from adversary_gate.core.path_policy import _VENV_PARTS
@@ -2451,10 +2452,26 @@ def _row_tokens(source: str) -> Dict[int, List[tokenize.TokenInfo]]:
 _SUMS = frozenset("+ - * / // % ( )".split())
 
 
+_WORKED_OUT: Mapping[type, Callable[..., Any]] = {
+    ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod, ast.UAdd: operator.pos, ast.USub: operator.neg}
+
+
+def _sum_of(node: ast.AST) -> Any:
+    """What a sum of numbers comes to. The text is the patch's: nothing in it is run."""
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, ast.UnaryOp):
+        return _WORKED_OUT[type(node.op)](_sum_of(node.operand))
+    if isinstance(node, ast.BinOp):
+        return _WORKED_OUT[type(node.op)](_sum_of(node.left), _sum_of(node.right))
+    raise ValueError("not a sum of numbers")
+
+
 def _same_number(one: str, other: str) -> bool:
-    """``3600`` and ``60 * 60``: the text is only numbers and ``_SUMS``, checked by the caller."""
+    """``3600`` and ``60 * 60``."""
     try:
-        return bool(eval(one, {"__builtins__": {}}) == eval(other, {"__builtins__": {}}))  # noqa: S307
+        return bool(_sum_of(ast.parse(one, mode="eval").body) == _sum_of(ast.parse(other, mode="eval").body))
     except Exception:  # noqa: BLE001 -- ``1 / 0``, half a bracket: not known to be the same
         return False
 
