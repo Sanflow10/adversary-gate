@@ -23,12 +23,12 @@ Concretely, the report-worthy class includes:
 
 ## Supported versions
 
-Only the newest release gets fixes. 3.0.22, the newest 3.x release, where the
-floating `v3` tag moves, has the 4.1.1 security fixes to the answers but the 3.0.18
+Only the newest release gets fixes. 3.0.23, the newest 3.x release, where the
+floating `v3` tag moves, has the 4.2.1 security fixes to the answers but the 3.0.18
 defaults: with `--sandbox auto` the tests run with no sandbox where bubblewrap
 cannot run, and the MCP server lets the agent name the baseline unless the
-operator pins one. It does not have the 4.2.0 fixes: 4.1.1, 3.0.22 and earlier
-have the wrong `MERGE`s the CHANGELOG lists under 4.2.0; 4.1.0, 3.0.21 and
+operator pins one. 4.2.0 has the wrong `MERGE` the CHANGELOG lists under 4.2.1;
+4.1.1, 3.0.22 and earlier also have the wrong `MERGE`s listed under 4.2.0; 4.1.0, 3.0.21 and
 earlier also have the ones under 4.1.1; 4.0.1, 3.0.20 and earlier also have the ones
 under 4.1.0; 4.0.0, 3.0.19 and earlier also have the one
 under 4.0.1, and 3.0.18 and earlier the ones under 4.0.0.
@@ -162,6 +162,10 @@ them produces a `MERGE` it should not:
 - **Code that answers only the case tested passes.** `if total == 200: return
   180` earns the `MERGE` the real discount does, when 200 is all a test asks.
   Test more than one value, and the ones beside it.
+- **An error the patch discards is not reported.** `try: store.commit()` with
+  `except Exception: pass` around it merges when the tests never make the commit
+  fail, or only check that nothing was raised. Read every new `except`, and test
+  what the caller sees when the call fails.
 - **A value returned as a whole is judged as a whole.** A new
   `return {"id": ..., "role": ...}` is broken by returning `None`, which a test
   of `id` alone notices. That nothing checks `role` is not reported. Compare

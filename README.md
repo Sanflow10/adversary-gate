@@ -345,10 +345,10 @@ the one your `setup-python` step put there — or on the interpreter you name wi
 `timeout`, `cpu-seconds`, `memory`, `pass-env` and `env` are the CLI flags
 above.
 
-> **Which ref?** `v4.2.0` is the newest release, and the Release workflow that
+> **Which ref?** `v4.2.1` is the newest release, and the Release workflow that
 > publishes it also moves the floating `v4` tag, which follows every 4.x
-> release. `@v3` moves to 3.0.22, the newest 3.x release: the security fixes up
-> to 4.1.1, not those of 4.2.0, and the old defaults (`sandbox: auto`, the MCP
+> release. `@v3` moves to 3.0.23, the newest 3.x release: the security fixes
+> to the answers that 4.2.1 has, and the old defaults (`sandbox: auto`, the MCP
 > baseline pin optional). Fixes go to 4.x first, so do not count on more for 3.x. Moving from `@v3` to `@v4` needs bubblewrap on the runner, or
 > `sandbox: none`; GitHub's hosted Ubuntu runners have it. The
 > [CHANGELOG](CHANGELOG.md) says how to keep honest patches merging. `@main` follows `main` and picks up whatever lands
@@ -415,13 +415,12 @@ pip install adversary-gate
 ```
 
 PyPI gets each release from a signed tag through Trusted Publishing, and every
-file carries a PyPI provenance attestation. Versions before 4.2.0 are
-unsupported: each lacks fail-open fixes (a patch reaching `MERGE` it should
-not) that came after it. That includes 3.0.22, the newest 3.x release, which
-has the ones up to 4.1.1. To pin the version:
+file carries a PyPI provenance attestation. Versions before 4.2.1,
+except 3.0.23, are unsupported: each lacks fail-open fixes (a patch reaching
+`MERGE` it should not) that came after it. To pin the version:
 
 ```bash
-pip install adversary-gate==4.2.0
+pip install adversary-gate==4.2.1
 ```
 
 The same build is attached to the GitHub Release, at a plain public URL — no
@@ -429,7 +428,7 @@ PyPI, no GitHub login:
 
 ```bash
 # The tag carries the "v", the filename does not.
-pip install https://github.com/Sanflow10/adversary-gate/releases/download/v4.2.0/adversary_gate-4.2.0-py3-none-any.whl
+pip install https://github.com/Sanflow10/adversary-gate/releases/download/v4.2.1/adversary_gate-4.2.1-py3-none-any.whl
 ```
 
 Or follow `main` instead of a release:

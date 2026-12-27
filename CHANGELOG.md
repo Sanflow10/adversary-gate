@@ -11,8 +11,8 @@ Duas regras que este arquivo obedece, e que valem mais que o formato:
    release, e este projeto já sofreu com README dizendo uma coisa e pacote
    dizendo outra (ver [`docs/AUDITORIA_CONFRONTO_v2.0.2.md`](docs/AUDITORIA_CONFRONTO_v2.0.2.md)).
 
-Versions before 4.2.0 are unsupported, and so is 3.x: 3.0.22, its newest
-release, does not have the fixes of 4.2.0. The sections below are history.
+Versions before 4.2.1 are unsupported, except 3.0.23, which has the same
+security fixes with the 3.x defaults. The sections below are history.
 
 Versions before 3.0.4 are no longer distributed: their tags, GitHub Releases
 and PyPI files were removed, so the routes the sections below name for them
@@ -33,14 +33,36 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
 
 ---
 
+## [4.2.1] — 2026-12-28
+
+One security fix: 4.2.0 can give a wrong `MERGE` when the line a patch changed
+also exists somewhere else in the same file.
+
+### Fixed
+
+- **A changed line is compared with its own function or class.** The old line was
+  looked for in the whole file. While another function, or a text, still had the
+  same line, the gate took it as unchanged and did not undo the change: `x > 0`
+  made `x >= 0`, with zero never tried, could merge beside a second `if x > 0:`.
+  So could a changed number. The answer is now `INCONCLUSIVE`, as it already was
+  when the line appeared once.
+
+### Changed
+
+- **The documents say which changes are undone.** The 4.2.0 notes read as if any
+  change were. It is an operator, a number, `True`, `False` or `None`, a compared
+  string, or an import. SECURITY.md also names a limit it left out: an error the
+  patch discards with `except: pass` is not reported.
+
 ## [4.2.0] — 2026-12-27
 
 Several rules that held back honest patches are gone, and several ways to a
 wrong `MERGE` are closed.
 
-**Before upgrading.** A patch whose change no test notices when it is undone
-gets `INCONCLUSIVE` where 4.1.1 could answer `MERGE`: add a test that tries the
-value that changed. A mutant now has to fail the tests twice, so the mutation
+**Before upgrading.** When a patch changes an operator, a number, a compared
+string or an import, and undoing that one change breaks no test, the answer is
+`INCONCLUSIVE` where 4.1.1 could say `MERGE`: add a test that tries the value
+that changed. A mutant now has to fail the tests twice, so the mutation
 step takes longer.
 
 
