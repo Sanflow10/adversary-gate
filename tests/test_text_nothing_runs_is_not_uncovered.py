@@ -137,6 +137,11 @@ class TextNothingRuns(unittest.TestCase):
         self.assertIn("the diff changes no source line, only documents, docstrings",
                       payload["diff_coverage"]["note"])
 
+    def test_a_patch_of_documents_alone_measures_nothing(self):
+        for name in ("README.md", "LICENSE"):
+            with self.subTest(name=name):
+                self.assertIsNone(self.measure({name: "one line\n"}, []).ratio)
+
     def test_without_the_source_every_line_counts(self):
         got = covered_diff_ratio(_diff({"app.py": DOCUMENTED}), {"files": {"app.py": {"executed_lines": [1, 6]}}})
         self.assertEqual((got.covered_lines, got.changed_lines), (2, 5))
