@@ -1469,17 +1469,18 @@ class TestFullSuiteHasItsOwnLimits(unittest.TestCase):
     "unverifiable" -- but the check that catches a patch deleting the guard a
     test relied on was gone for every repository of real size. Measured on
     more-itertools (a 50 s suite): three reverted guard-removal fixes came back
-    INCONCLUSIVE instead of BLOCK. Here a 1 s per-test limit and a suite with a
-    1.5 s test stand in for the same thing at small scale.
+    INCONCLUSIVE instead of BLOCK. Here a 5 s per-test limit and a suite with a
+    6 s test stand in for the same thing at small scale. The other tests keep a
+    wide limit: under 1 s of it, a busy machine made the claim a hang.
     """
 
-    def _tree(self, root: Path) -> None:
+    def _tree(self, root: Path, slow: float) -> None:
         calc_base = "def add(a, b):\n    return a + b\n\n\ndef sub(a, b):\n    if a is None:\n        raise ValueError('a')\n    return a - b\n"
         tests = (
             "import time\n\nimport pytest\n\nfrom calc import add, sub\n\n\n"
             "def test_add():\n    assert add(2, 2) == 4\n\n\n"
             "def test_sub_rejects_none():\n    with pytest.raises(ValueError):\n        sub(None, 1)\n\n\n"
-            "def test_slow():\n    time.sleep(1.5)\n"
+            f"def test_slow():\n    time.sleep({slow})\n"
         )
         for side in ("baseline", "patch"):
             (root / side).mkdir(parents=True)
@@ -1488,21 +1489,21 @@ class TestFullSuiteHasItsOwnLimits(unittest.TestCase):
         # The guard is deleted: nothing the claim runs notices, the suite does.
         (root / "patch" / "calc.py").write_text(calc_base.replace("    if a is None:\n        raise ValueError('a')\n", ""))
 
-    def _run(self, *extra):
+    def _run(self, *extra, timeout=60, slow=1.5):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            self._tree(root)
+            self._tree(root, slow)
             out = Path(directory) / "out.json"
             with patch("sys.stdout", new_callable=lambda: open(out, "w")):
                 code = main([
                     "--baseline", str(root / "baseline"), "--patch", str(root / "patch"),
                     "--claim", "test_calc.py::test_add", "--max-rounds", "1", "--rounds-used", "1",
-                    "--timeout", "1", *TestCliExitCodes.UNTRUSTED_COVERAGE, *extra,
+                    "--timeout", str(timeout), *TestCliExitCodes.UNTRUSTED_COVERAGE, *extra,
                 ])
             return code, json.loads(out.read_text())
 
     def test_the_suite_outlives_the_per_test_limit_and_blocks(self):
-        code, out = self._run()
+        code, out = self._run(timeout=5, slow=6)
         self.assertEqual(code, EXIT_BLOCK, out.get("reason"))
         self.assertEqual(out["full_suite_exit_codes"], [0, 1])
         self.assertEqual(out["execution"]["full_suite_timeout_seconds"], 900)
