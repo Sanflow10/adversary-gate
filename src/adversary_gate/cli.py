@@ -63,6 +63,7 @@ from adversary_gate.verifiers.suite_ids import (
     COLLECT_ARGS, SKIP_REPORT_ARGS, collected_ids, skip_sites, skipped_more,
 )
 from adversary_gate.verifiers.strength import (
+    _first_few,
     DEFAULT_CONFIDENCE,
     DEFAULT_MAX_MUTANTS,
     classify_changes,
@@ -479,6 +480,11 @@ def _reason(decision, verdicts, decisive, full_codes, args, *, coverage_ratio=No
                 f"below the {args.suite_strength_floor:.2f} floor{tally}{small}"
             )
     if decisive is not None:
+        missed = (mutation or {}).get("survivors")
+        if decision is Decision.MERGE and missed:
+            # Within what the floor allows, and still worth a look (3.0.23).
+            return (f"{decisive.reason}; {len(missed)} mutant(s) no claim noticed, within the floor: "
+                    + _first_few(missed))
         return decisive.reason
     return (
         "no claim to verify: discovery found no test that executed a "
