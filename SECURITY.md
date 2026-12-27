@@ -27,8 +27,9 @@ Only the newest release gets fixes. 3.0.22, the newest 3.x release, where the
 floating `v3` tag moves, has the 4.1.1 security fixes to the answers but the 3.0.18
 defaults: with `--sandbox auto` the tests run with no sandbox where bubblewrap
 cannot run, and the MCP server lets the agent name the baseline unless the
-operator pins one. 4.1.0, 3.0.21 and earlier have the wrong `MERGE`s
-the CHANGELOG lists under 4.1.1; 4.0.1, 3.0.20 and earlier also have the ones
+operator pins one. It does not have the 4.2.0 fixes: 4.1.1, 3.0.22 and earlier
+have the wrong `MERGE`s the CHANGELOG lists under 4.2.0; 4.1.0, 3.0.21 and
+earlier also have the ones under 4.1.1; 4.0.1, 3.0.20 and earlier also have the ones
 under 4.1.0; 4.0.0, 3.0.19 and earlier also have the one
 under 4.0.1, and 3.0.18 and earlier the ones under 4.0.0.
 

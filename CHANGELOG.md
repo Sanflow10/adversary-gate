@@ -11,8 +11,8 @@ Duas regras que este arquivo obedece, e que valem mais que o formato:
    release, e este projeto já sofreu com README dizendo uma coisa e pacote
    dizendo outra (ver [`docs/AUDITORIA_CONFRONTO_v2.0.2.md`](docs/AUDITORIA_CONFRONTO_v2.0.2.md)).
 
-Versions before 4.1.1 are unsupported, except 3.0.22, the newest 3.x release
-(see 4.1.1); their sections below are history.
+Versions before 4.2.0 are unsupported, and so is 3.x: 3.0.22, its newest
+release, does not have the fixes of 4.2.0. The sections below are history.
 
 Versions before 3.0.4 are no longer distributed: their tags, GitHub Releases
 and PyPI files were removed, so the routes the sections below name for them
@@ -33,7 +33,16 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
 
 ---
 
-## [Unreleased]
+## [4.2.0] — 2026-12-27
+
+Several rules that held back honest patches are gone, and several ways to a
+wrong `MERGE` are closed.
+
+**Before upgrading.** A patch whose change no test notices when it is undone
+gets `INCONCLUSIVE` where 4.1.1 could answer `MERGE`: add a test that tries the
+value that changed. A mutant now has to fail the tests twice, so the mutation
+step takes longer.
+
 
 ### Added
 
