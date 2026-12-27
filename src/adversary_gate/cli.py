@@ -51,6 +51,7 @@ from adversary_gate.sandbox.runner import (
     RESOURCE_DEATH_MARKERS, SandboxResult, _what_was_reported, build_target, resolve_sandbox, run_test,
     summary_lines, without_colour,
 )
+from adversary_gate.verifiers.added_tests import acts_on_import, only_adds_tests
 from adversary_gate.verifiers.coverage import (
     UnparseableDiff,
     covered_diff_ratio,
@@ -64,6 +65,7 @@ from adversary_gate.verifiers.suite_ids import (
     COLLECT_ARGS, SKIP_REPORT_ARGS, collected_ids, failing_ids, skip_sites, skipped_more,
 )
 from adversary_gate.verifiers.strength import (
+    _first_few,
     DEFAULT_CONFIDENCE,
     DEFAULT_MAX_MUTANTS,
     classify_changes,
@@ -346,7 +348,7 @@ def _only_appends_tests(baseline: Path, patch: Path, rel: str) -> bool:
             known.update((alias.asname or alias.name).split(".")[0] for alias in node.names)
     return bool(added.body) and all(
         isinstance(node, ast.FunctionDef) and not node.decorator_list
-        and node.name.startswith("test") and node.name not in known
+        and node.name.startswith("test") and node.name not in known and not acts_on_import(node, {})
         for node in added.body
     ) and len({node.name for node in added.body}) == len(added.body)
 
@@ -546,6 +548,11 @@ def _reason(decision, verdicts, decisive, full_codes, args, *, coverage_ratio=No
                 f"below the {args.suite_strength_floor:.2f} floor{tally}{small}"
             )
     if decisive is not None:
+        missed = (mutation or {}).get("survivors")
+        if decision is Decision.MERGE and missed:
+            # Within what the floor allows, and still worth a look (4.2.0).
+            return (f"{decisive.reason}; {len(missed)} mutant(s) no claim noticed, within the floor: "
+                    + _first_few(missed))
         return decisive.reason
     return (
         "no claim to verify: discovery found no test that executed a "
@@ -799,6 +806,9 @@ def _resolve_coverage(args: argparse.Namespace):
             # Documents are not code and are not in the ratio (E), said here so
             # that nothing about them is hidden.
             "documents_excluded": list(measured.excluded_doc_files),
+            # Nor are docstrings and ``@overload`` stubs, which nothing runs.
+            "docstring_lines_excluded": {name: list(rows) for name, rows
+                                         in sorted(measured.excluded_text_lines.items())},
             # Test files are not in the ratio (AG-022). Said here so that
             # ``changed_lines`` is not mistaken for "every line the diff added".
             "test_lines_excluded": measured.excluded_test_lines,
@@ -808,7 +818,7 @@ def _resolve_coverage(args: argparse.Namespace):
         }
         if measured.unmeasured:
             detail["note"] = (
-                "the diff changes no source line, only documents or configuration "
+                "the diff changes no source line, only documents, docstrings or configuration "
                 "(tests aside): there is nothing to cover, so the ratio is not measured "
                 "and the decision cannot be MERGE on coverage"
             )
@@ -934,6 +944,23 @@ EVIDENCE_OPTIONS = (
     "criterion_id", "criterion", "rationale", "changed_path", "coverage_ratio", "diff",
     "coverage_json", "rounds_used", "evidence_log", "model", "commit", "report",
 )
+
+
+def _weakened(args: argparse.Namespace) -> List[str]:
+    """The options set below what the gate asks by default, each with its value and the default (4.2.0)."""
+    usual = build_parser()
+    found = [f"--{name.replace('_', '-')} {getattr(args, name)} (default {usual.get_default(name)})"
+             for name in ("coverage_floor", "suite_strength_floor", "strength_confidence")
+             if getattr(args, name) < usual.get_default(name)]
+    if args.sandbox != usual.get_default("sandbox"):
+        found.append(f"--sandbox {args.sandbox} (default {usual.get_default('sandbox')})")
+    if not args.full_suite_path and not args.full_suite_command:
+        found.append("the full suite is off")
+    if args.census_min_mutants:
+        found.append(f"--census-min-mutants {args.census_min_mutants} (default off)")
+    if args.mutation_workers > 1:
+        found.append(f"--mutation-workers {args.mutation_workers} (default 1)")
+    return found
 
 
 def _policy(args: argparse.Namespace) -> Dict[str, Any]:
@@ -1975,7 +2002,8 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
         # would land: what those tests check was not measured, so it is not a
         # MERGE (3.0.18). A patch that only adds tests is unaffected.
         bent_tests = [rel for rel in rewritten_tests
-                      if not _only_appends_tests(Path(args.baseline), Path(args.patch), rel)]
+                      if not (_only_appends_tests(Path(args.baseline), Path(args.patch), rel)
+                              or only_adds_tests(Path(args.baseline), Path(args.patch), rel))]
         # A test module the product imports is judged as source and is in none
         # of the lists above: an edit to it goes to a person too, appends
         # included, since the product reaches what is added (4.0.1). Kept out
@@ -2403,8 +2431,8 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
                 f"({', '.join(bent_tests[:3])}"
                 + (f" (+{len(bent_tests) - 3} more)" if len(bent_tests) > 3 else "")
                 + "): the baseline's copies held on the patch's code, but what the patch's "
-                "copies check was not measured; a person reviews the test change (a new test in a "
-                "file of its own needs no such review)"
+                "copies check was not measured; a person reviews the test change (a new test that "
+                "leaves the others as they were needs no such review)"
             )
         if small_change and decision is Decision.MERGE:
             decision = Decision.INCONCLUSIVE
@@ -2458,6 +2486,9 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
             suite_compared=suite_compared, not_compared=execution.get("full_suite_not_compared"),
             suite_error=execution.get("full_suite_error", ""),
         )
+        weakened = _weakened(args)
+        if decision is Decision.MERGE and weakened:
+            reason += "; under weaker rules than the default: " + ", ".join(weakened)
         steps = _next_steps(decision, verdicts, full_codes, args,
                             coverage_ratio=coverage_ratio, mutation=mutation_detail,
                             suite_compared=suite_compared,
@@ -2498,6 +2529,7 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
             "gate_version": __version__,
             "policy": policy,
             "policy_sha256": policy_sha256,
+            "weakened_rules": weakened,
         }
         if discovery is not None:
             payload["discovery"] = discovery

@@ -292,10 +292,16 @@ that executed the lines the pull request changed. Name them yourself with
 `claims` (one `path::test` per line) or `test-path` + `test-id` (one id per
 line); either one turns discovery off unless `discover-claims: 'true'`.
 
+**Watch it before you let it block.** Many correct pull requests get
+`INCONCLUSIVE` at first: the change is small, or a line has no test. So start
+with `continue-on-error: true` on the gate's step. It then blocks nothing, a
+`BLOCK` included; read the reasons in the job's log for a few weeks, then take
+the line out and make the check required ([Rolling it out](#rolling-it-out)).
+
 **Any non-zero exit fails the step, and that is the safe default.** `BLOCK`
 (1), `INCONCLUSIVE` (2) and a usage or harness error (3/4) all turn the check
-red. Do not add `continue-on-error` and stop there: that lets a `BLOCK` through
-along with everything else. If some pull requests are `INCONCLUSIVE` by nature
+red. Once the trial is over, do not leave `continue-on-error` on by itself: it
+lets a `BLOCK` through along with everything else. If some pull requests are `INCONCLUSIVE` by nature
 (a change to C++ or SQL, which the gate runs but cannot measure), keep the step
 from failing and branch on the `exit-code` output instead (2.13.0 and later):
 
@@ -339,11 +345,11 @@ the one your `setup-python` step put there — or on the interpreter you name wi
 `timeout`, `cpu-seconds`, `memory`, `pass-env` and `env` are the CLI flags
 above.
 
-> **Which ref?** `v4.1.1` is the newest release, and the Release workflow that
+> **Which ref?** `v4.2.0` is the newest release, and the Release workflow that
 > publishes it also moves the floating `v4` tag, which follows every 4.x
-> release. `@v3` moves to 3.0.22, the newest 3.x release: the security fixes to the
-> answers, with the old defaults (`sandbox: auto`, the MCP baseline pin
-> optional). Fixes go to 4.x first, so do not count on more for 3.x. Moving from `@v3` to `@v4` needs bubblewrap on the runner, or
+> release. `@v3` moves to 3.0.22, the newest 3.x release: the security fixes up
+> to 4.1.1, not those of 4.2.0, and the old defaults (`sandbox: auto`, the MCP
+> baseline pin optional). Fixes go to 4.x first, so do not count on more for 3.x. Moving from `@v3` to `@v4` needs bubblewrap on the runner, or
 > `sandbox: none`; GitHub's hosted Ubuntu runners have it. The
 > [CHANGELOG](CHANGELOG.md) says how to keep honest patches merging. `@main` follows `main` and picks up whatever lands
 > next. For
@@ -409,13 +415,13 @@ pip install adversary-gate
 ```
 
 PyPI gets each release from a signed tag through Trusted Publishing, and every
-file carries a PyPI provenance attestation. Versions before 4.1.1 are
+file carries a PyPI provenance attestation. Versions before 4.2.0 are
 unsupported: each lacks fail-open fixes (a patch reaching `MERGE` it should
-not) that came after it. The exception is 3.0.22, the newest 3.x release, which
-has them with the 3.x defaults. To pin the version:
+not) that came after it. That includes 3.0.22, the newest 3.x release, which
+has the ones up to 4.1.1. To pin the version:
 
 ```bash
-pip install adversary-gate==4.1.1
+pip install adversary-gate==4.2.0
 ```
 
 The same build is attached to the GitHub Release, at a plain public URL — no
@@ -423,7 +429,7 @@ PyPI, no GitHub login:
 
 ```bash
 # The tag carries the "v", the filename does not.
-pip install https://github.com/Sanflow10/adversary-gate/releases/download/v4.1.1/adversary_gate-4.1.1-py3-none-any.whl
+pip install https://github.com/Sanflow10/adversary-gate/releases/download/v4.2.0/adversary_gate-4.2.0-py3-none-any.whl
 ```
 
 Or follow `main` instead of a release:

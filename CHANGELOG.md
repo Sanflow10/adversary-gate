@@ -11,8 +11,8 @@ Duas regras que este arquivo obedece, e que valem mais que o formato:
    release, e este projeto já sofreu com README dizendo uma coisa e pacote
    dizendo outra (ver [`docs/AUDITORIA_CONFRONTO_v2.0.2.md`](docs/AUDITORIA_CONFRONTO_v2.0.2.md)).
 
-Versions before 4.1.1 are unsupported, except 3.0.22, the newest 3.x release
-(see 4.1.1); their sections below are history.
+Versions before 4.2.0 are unsupported, and so is 3.x: 3.0.22, its newest
+release, does not have the fixes of 4.2.0. The sections below are history.
 
 Versions before 3.0.4 are no longer distributed: their tags, GitHub Releases
 and PyPI files were removed, so the routes the sections below name for them
@@ -32,6 +32,92 @@ then the routes varied: `2.0.0`, `2.0.1` and `2.1.0` went up by API token, and
 the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
 
 ---
+
+## [4.2.0] — 2026-12-27
+
+Several rules that held back honest patches are gone, and several ways to a
+wrong `MERGE` are closed.
+
+**Before upgrading.** A patch whose change no test notices when it is undone
+gets `INCONCLUSIVE` where 4.1.1 could answer `MERGE`: add a test that tries the
+value that changed. A mutant now has to fail the tests twice, so the mutation
+step takes longer.
+
+
+### Added
+
+- **Weaker rules are said in the answer.** A `MERGE` given with a lower floor,
+  without the sandbox or without the full suite names each option and its
+  default, and `weakened_rules` lists them in every answer.
+
+### Changed
+
+- **Text nothing runs is not a line a test missed.** Every docstring line a
+  patch added counted as changed code no test ran, so a pull request with all
+  of its 73 executable lines covered measured 0.50. Docstring lines and the
+  `...` body of an `@overload` are now left out of diff coverage and listed in
+  `diff_coverage.docstring_lines_excluded`. They still count when a changed
+  file reads docstrings, or when an unknown decorator or base class may.
+  A patch that only edits docstrings has nothing to cover, and stays
+  `INCONCLUSIVE`.
+- **A `.pyi` beside its module is not code the gate could not judge.** It was
+  `INCONCLUSIVE` whatever the rest of the patch showed. One with no `.py`
+  beside it, or that a module may load, still goes to a person.
+- **A name added to `__all__` needs no test.** Deleting the list changes
+  nothing a test calls by name, so a library that exported a new function got
+  `INCONCLUSIVE`. The names are in `mutation.exported_names_added`. A name taken
+  out of the list, a new list, or a module that uses its `__all__` for anything
+  else is judged as before, and so is a name that `import *` would put over one
+  another file already has.
+- **A test added beside the others is an addition.** Only a test appended at
+  the end of an existing file was taken for one; in the middle, or in a class
+  already there, it read as "rewrote or deleted tests the baseline shipped" and
+  went to a person. Now it does not, when taking the added code away leaves the
+  baseline's file and nothing added rebinds a name the old tests use or runs by
+  itself (`setUp`, a fixture, a hook, a call made while the file is imported). Of 112 pull requests to four open-source
+  projects, 30 pass this check; 4 did. An edit inside an old test, even one more
+  case or assert, still goes to a person.
+- **A bare `try:` is not a line no mutant broke.** Its body and its `except` are
+  judged as before.
+- **`__import__("json")` is an import.** With the name written out, it no
+  longer makes the README in the same patch count as text the module runs.
+
+### Fixed
+
+- **A mutant is killed when the tests fail on it twice.** One failed run was
+  enough, so a claim that fails now and then could count as having noticed a
+  mutant it does not look at. The gate now runs the failing test again, and all
+  the claims if it passes; a mutant they pass on has survived
+  (`first_exit_code` keeps the first answer). A kill costs one more run of one
+  test.
+- **A change no test notices is not paid for by others.** When undoing what the
+  patch changed in an operator broke no test, that mutant counted as one
+  survivor among many, so `x > 0` made `x >= 0`, with zero never tried, could
+  merge beside enough tested code. So could a changed number (`TTL = 60` made
+  `TTL = 6000`), which had no mutant at all. Both are blind spots now, and the
+  answer is `INCONCLUSIVE` whatever the ratio. A `MERGE` with a survivor names it.
+- **An import that gives a name something else has to be noticed.** `from perm
+  import strict as check` made `lax as check` is covered, has no operator, and
+  could merge. The import the baseline had is put back, unless the code only
+  moved or its module is gone.
+- **A document the program reads is not only a document.** A changed `.md`,
+  `.rst` or `LICENSE` was passed over even when a module opens it, as a prompt
+  or a list of rules. Named by a product module, it goes to a person.
+- **A process stopped from outside is not a kill.** A test run ended by
+  `SIGKILL`, as Linux does when memory runs out, was counted like one that hit
+  `--cpu-seconds`. It is run again, and never counts if it is stopped again.
+- **Package metadata in the tree is part of the test harness.** Entry points in
+  a `*.dist-info` or `*.egg-info` that the baseline does not have go to a
+  person, and the reason names them. What an editable install writes from the
+  baseline's own build file does not, and neither do console scripts.
+- **A package added beside a module of the same name goes to a person.** Python
+  imports the package, so the module the diff leaves untouched is no longer
+  used. Turning a module into a package, which removes the module, is judged as
+  before.
+- **The project's interpreter is asked about its plugins inside the sandbox.**
+  The two questions the gate asks it before the runs were asked outside, with
+  the gate's whole environment. They now get the same sandbox as the tests and
+  the same minimal environment.
 
 ## [4.1.1] — 2026-12-26
 

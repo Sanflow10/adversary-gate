@@ -27,7 +27,7 @@ There are two functions here and the difference between them is the whole point:
 Mutant lifecycle, because not every outcome says something about the suite:
 
     ``0``  tests passed        -> mutant **survived**, suite could not see it
-    ``1``  tests failed        -> mutant **killed**, suite caught the damage
+    ``1``  tests failed, twice -> mutant **killed**, suite caught the damage
     other  collection/usage/internal error, or sandbox timeout
                                -> mutant **stillborn**: the code no longer
                                   even runs, so it is evidence about the
@@ -55,29 +55,34 @@ import difflib
 import io
 import keyword
 import math
+import operator
 import os
 import re
 import secrets
 import shutil
+import signal
 import string
 import subprocess
 import tempfile
 import time
 import tokenize
+from collections import Counter
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, replace
 from itertools import chain
 from pathlib import Path
 from statistics import NormalDist
 from types import MappingProxyType
-from typing import AbstractSet, Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import AbstractSet, Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from adversary_gate.core.exitmap import PYTEST_OK, PYTEST_TESTS_FAILED
 from adversary_gate.core.path_policy import _VENV_PARTS
 from adversary_gate.sandbox.runner import DEFAULT_PROCESSES, run_test
+from adversary_gate.verifiers.coverage import is_idle_stub
 from adversary_gate.verifiers.testpaths import is_test_path as _is_test_path
 from adversary_gate.verifiers.testpaths import is_test_rel as _is_test_rel
 from adversary_gate.verifiers.testpaths import production_imported_tests as _production_imported_tests
+from adversary_gate.verifiers.testpaths import _written_out
 
 #: Directories never worth copying or mutating.
 _IGNORE = shutil.ignore_patterns(
@@ -340,6 +345,8 @@ def _is_non_source(rel: str) -> bool:
 _DATA_SUFFIXES = frozenset({".json", ".jsonc", ".jsonl", ".jsonlines", ".ndjson", ".yml",
                             ".yaml", ".toml", ".ini", ".cfg", ".conf", ".csv", ".tsv",
                             ".xml", ".properties", ".txt"})
+
+_DOCUMENT_SUFFIXES = frozenset({".md", ".markdown", ".rst", ".adoc", ".org", ".tex"})
 
 #: What zipimport loads from an archive on sys.path.
 _IMPORTABLE_SUFFIXES = (".py", ".pyc", ".pyo", ".so", ".pyd")
@@ -636,10 +643,14 @@ def changed_foreign_source_files(
     # Only what the patch wrote: with a diff, what it names -- the checkout
     # also holds what the run itself wrote (``coverage.json``, the evidence).
     named = _named_by_tests(Path(baseline_dir), Path(patch_dir))
-    for rel in (named_by_diff if named_by_diff else candidates):
+    written = named_by_diff if named_by_diff else set(candidates)
+    for rel in written:
         if Path(rel).suffix.lower() in _DATA_SUFFIXES and not _is_test_path(rel) \
                 and _mentions(named, rel):
             code.add(rel)
+    code.update(_read_by_the_product(Path(patch_dir), [
+        rel for rel in written if not _is_test_path(rel)
+        and Path(rel).suffix.lower() in _DATA_SUFFIXES | _DOCUMENT_SUFFIXES | {""}]))
     # A virtualenv's interpreter and compiled modules, as its ``.py`` files.
     environments = _environments(Path(patch_dir)) if named_by_diff else ()
     candidates = {rel for rel in candidates if rel in named_by_diff or not rel.startswith(environments)}
@@ -649,7 +660,8 @@ def changed_foreign_source_files(
         # .py is judged by the mutation engine, tests are not code under test,
         # and documented non-code should not force an INCONCLUSIVE on its own.
         if rel in code
-        or (not rel.endswith(".py") and not _is_test_path(rel) and not _is_non_source(rel))
+        or (not rel.endswith(".py") and not _is_test_path(rel) and not _is_non_source(rel)
+            and (loads_text or not is_idle_stub(rel, Path(patch_dir), candidates)))
     )
 
 
@@ -682,6 +694,15 @@ def _only_a_regex(call: ast.Call) -> bool:
             and all(keyword.arg for keyword in call.keywords))
 
 
+def _imports_a_written_name(call: ast.Call) -> bool:
+    """``__import__("concurrent.futures")``: an ``import`` of that name, spelled as a call."""
+    # The import resolver reads a name written out in one of these (4.1.0).
+    if getattr(call.func, "attr", getattr(call.func, "id", "")) not in ("import_module", "__import__"):
+        return False
+    given = [*call.args[:1], *(word.value for word in call.keywords if word.arg == "name")]
+    return any(_written_out(name) for name in given)
+
+
 def _runs_text(source: bytes) -> bool:
     """True when ``source`` names one of :data:`_TEXT_RUNNERS`, called there or not."""
     # ``start = builtins.exec`` and ``from subprocess import run as go`` named one
@@ -691,12 +712,15 @@ def _runs_text(source: bytes) -> bool:
         nodes = list(ast.walk(ast.parse(source)))
     except (SyntaxError, ValueError):
         return False
-    regexes = {node.func for node in nodes if isinstance(node, ast.Call) and _only_a_regex(node)}
+    harmless = {node.func for node in nodes if isinstance(node, ast.Call)
+                and (_only_a_regex(node) or _imports_a_written_name(node))}
     names: set = set()
     for node in nodes:
+        if node in harmless:
+            continue
         if isinstance(node, ast.Name):
             names.add(node.id)
-        elif isinstance(node, ast.Attribute) and node not in regexes:
+        elif isinstance(node, ast.Attribute):
             names.add(node.attr)
         elif isinstance(node, ast.ImportFrom):
             names.update(alias.name for alias in node.names)
@@ -745,6 +769,41 @@ def _names_file(strings: Iterable[str], rel: str) -> bool:
     name = rel.rsplit("/", 1)[-1]
     stem = name.rsplit(".", 1)[0]
     return any(name in text or text == stem or text.endswith("/" + stem) for text in strings)
+
+
+#: Not the product: they name the README to publish it, or a page to build it.
+_BUILD_FILES = frozenset({"setup.py", "conf.py", "noxfile.py", "tasks.py", "fabfile.py"})
+
+
+def _read_by_the_product(root: Path, rels: Iterable[str]) -> List[str]:
+    """Those of ``rels`` a product module names as a file: a prompt, a list of rules (4.2.0).
+
+    ``prompts/agent.md`` is a document by its suffix and decides what the program
+    does. A name inside a sentence ("see README.md") opens nothing.
+    """
+    # ``setup.cfg`` and its like at the root: a tool names the one of the project it runs on.
+    pending = [rel for rel in rels if not rel.endswith(".py")
+               and rel not in ("setup.cfg", "tox.ini", "pyproject.toml")]
+    found: List[str] = []
+    for path in _python_files(root) if pending else ():
+        rel = path.relative_to(root).as_posix()
+        if _is_test_path(rel) or path.name in _BUILD_FILES:
+            continue
+        try:
+            tree = ast.parse(path.read_bytes())
+        except (OSError, SyntaxError, ValueError):
+            continue
+        words = [node.value for node in ast.walk(tree) if isinstance(node, ast.Constant)
+                 and isinstance(node.value, str) and node.value and not re.search(r"\s", node.value)]
+        for one in pending:
+            name = one.rsplit("/", 1)[-1]
+            suffix = Path(name).suffix
+            # ``f"{role}.md"`` and ``glob("*.md")`` name every one beside the module.
+            beside = bool(suffix) and "/" in one and one.split("/")[0] == rel.split("/")[0]
+            if any(word == name or word.endswith("/" + name)
+                   or (beside and word.rsplit("/", 1)[-1] in (suffix, "*" + suffix)) for word in words):
+                found.append(one)
+    return sorted(set(found))
 
 
 def _named_by_tests(*roots: Path) -> bytes:
@@ -1455,10 +1514,10 @@ def _statement_sites(source: str, edited: set, operator_rows: set,
     operator scan already reached are left alone; for the others the change
     itself is broken: a ``return``'s value becomes ``None``, an ``if``/``while``
     condition is negated, a ``for`` iterates nothing, any other statement is
-    deleted (``pass``). Headers of ``def``/``class``/``with``/``try``/``except`` have no
+    deleted (``pass``). Headers of ``def``/``class``/``with``/``except`` have no
     such mutation: their lines come back as *uncovered*, and a census that
-    leaves a changed line uncovered is not one. Docstrings, ``pass`` and
-    imports carry nothing to break and need no site.
+    leaves a changed line uncovered is not one. Docstrings, ``pass``, a bare
+    ``try:`` and imports carry nothing to break and need no site.
 
     Outside a census the same sites break the lines no operator reaches: on
     3.0.3 ``return a`` -> ``return b`` merged beside a tested line, unmutated.
@@ -1505,6 +1564,8 @@ def _statement_sites(source: str, edited: set, operator_rows: set,
                 range(handler.lineno, (handler.type.end_lineno if handler.type else handler.lineno) + 1)))
         if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
             continue  # a docstring
+        if isinstance(node, ast.Try):
+            continue  # ``try:`` says nothing by itself; its body and its handlers are judged above and below
         if isinstance(node, _COMPOUND):
             body = getattr(node, "body", None) or []
             last = (body[0].lineno - 1) if body else node.lineno
@@ -1535,6 +1596,68 @@ def _statement_sites(source: str, edited: set, operator_rows: set,
         else:
             sites.setdefault(mutation[0][0], []).append(mutation)
     return sites, sorted(set(uncovered))
+
+
+def _exports(source: str) -> Tuple[Optional[ast.Assign], List[str]]:
+    """The one ``__all__ = ["a", "b"]`` of a module, when nothing else there uses the name."""
+    tree = ast.parse(source)
+    uses = [node for node in ast.walk(tree) if "__all__" in (getattr(node, "id", ""), getattr(node, "attr", ""))]
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and node.targets == uses and isinstance(node.value, (ast.List, ast.Tuple)):
+            names = [getattr(item, "value", None) for item in node.value.elts]
+            if all(isinstance(name, str) for name in names):
+                return node, names  # type: ignore[return-value]
+    return None, []
+
+
+def _export_rows(before: str, source: str) -> Tuple[set, List[str]]:
+    """Rows of an ``__all__`` that only gained names, and the names: ``import *`` gives more."""
+    # Deleting the list changes nothing a test calls by name, so every library
+    # that exported a new function had a survivor there no test should catch.
+    try:
+        (_, old), (node, new) = _exports(before), _exports(source)
+    except (SyntaxError, ValueError):
+        return set(), []
+    if node is None or not old or not set(old) <= set(new):
+        return set(), []
+    return set(range(node.lineno, node.end_lineno + 1)), sorted(set(new) - set(old))
+
+
+def _export_reaches(root: Path, rel: str, names: Sequence[str]) -> bool:
+    """Whether a file of ``root`` may do something else because ``rel`` now exports ``names`` (4.2.0).
+
+    ``from helpers import *`` below a ``def allowed`` puts the exported one in its
+    place, and a registry can offer every name of another module's ``__all__``.
+    """
+    wanted = "|".join(map(re.escape, names))
+    defines = re.compile(rf"^(?:async\s+def|def|class)\s+(?:{wanted})\b|^(?:{wanted})\s*[:=]", re.M)
+    starred, defined = False, False
+    for path in sorted(root.rglob("*.py")):
+        where = path.relative_to(root)
+        if where.as_posix() == rel or any(part.startswith(".") for part in where.parts):
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        defined = defined or bool(defines.search(text))
+        if "*" not in text and "__all__" not in text:
+            continue
+        try:
+            tree = ast.parse(text)
+        except (SyntaxError, ValueError):
+            return True
+        lists = {id(inner) for node in tree.body if isinstance(node, (ast.Assign, ast.AugAssign))
+                 and "__all__" in {getattr(t, "id", "") for t in getattr(node, "targets", [getattr(node, "target", None)])}
+                 for inner in ast.walk(node)}
+        nodes = list(ast.walk(tree))
+        if any(id(node) not in lists and "__all__" in (getattr(node, "attr", ""), getattr(node, "value", ""))
+               for node in nodes if isinstance(node, (ast.Attribute, ast.Constant))):
+            return True
+        stars = [node for node in nodes if isinstance(node, ast.ImportFrom) and node.names[0].name == "*"]
+        starred = starred or len(stars) > 1
+        if stars and set(names) & {str(value) for node in nodes for value in (
+                getattr(node, "id", ""), getattr(node, "name", ""), getattr(node, "asname", ""))}:
+            return True
+    # Two star imports in one file: the last to give the name wins.
+    return starred and defined
 
 
 def _new_name_sites(source: str, before: str, row: int) -> List[Mutation]:
@@ -2200,6 +2323,249 @@ def _apply(lines: List[str], start: Tuple[int, int], end: Tuple[int, int], repl:
 # ----------------------------------------------------------------------
 # the measurement
 # ----------------------------------------------------------------------
+#: The same names under another module: no program tells them apart.
+_TYPING = frozenset({"typing", "typing_extensions", "collections.abc", "__future__"})
+
+
+def _module_file(root: Path, rel: str, module: str, level: int) -> Optional[Path]:
+    """The file of ``root`` that ``module`` is when ``rel`` imports it, if it is there."""
+    parts = [part for part in module.split(".") if part]
+    here = (root / rel).parent
+    for start in ([here.joinpath(*[".."] * (level - 1))] if level else [root, root / "src", here]):
+        for path in (start.joinpath(*parts, "__init__.py"), start.joinpath(*parts[:-1], f"{parts[-1]}.py") if parts else start):
+            if path.is_file():  # a package comes before a module of the same name
+                return path
+    return None
+
+
+def _defined_as(root: Path, rel: str, origin: Tuple[str, int, Optional[str]], hops: int = 5) -> Optional[str]:
+    """What ``origin`` is in ``root``: its code, its own name when not in the tree, or None when gone."""
+    module, level, name = origin
+    path = _module_file(root, rel, module, level)
+    if path is None:
+        inside = bool(level) or _module_file(root, rel, module.split(".")[0], 0) is not None
+        return None if inside else f"{module}:{name}"
+    if name is None:
+        return path.relative_to(root).as_posix()
+    try:
+        body = ast.parse(path.read_bytes()).body
+    except (OSError, SyntaxError, ValueError):
+        return None
+    for node in reversed(body):
+        if getattr(node, "name", None) == name:
+            return ast.dump(node)
+        targets = getattr(node, "targets", [getattr(node, "target", None)])
+        if any(getattr(target, "id", None) == name for target in targets):
+            return ast.dump(node)
+        if isinstance(node, ast.ImportFrom) and hops:
+            for alias in node.names:
+                if (alias.asname or alias.name) == name:
+                    return _defined_as(root, path.relative_to(root).as_posix(),
+                                       (node.module or "", node.level, alias.name), hops - 1)
+    # A submodule, or a name made in a way this does not read.
+    beside = _module_file(root, rel, f"{module}.{name}", level)
+    return beside.relative_to(root).as_posix() if beside else None
+
+
+def _import_origins(tree: ast.Module) -> Dict[str, Tuple[str, int, Optional[str]]]:
+    """What each name the module's top level imports stands for; the last one wins."""
+    origins: Dict[str, Tuple[str, int, Optional[str]]] = {}
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom):
+            origins.update({alias.asname or alias.name: (node.module or "", node.level, alias.name)
+                            for alias in node.names if alias.name != "*"})
+        elif isinstance(node, ast.Import):
+            origins.update({alias.asname: (alias.name, 0, None) for alias in node.names if alias.asname})
+    return origins
+
+
+def _import_text(name: str, origin: Tuple[str, int, Optional[str]]) -> str:
+    module, level, was = origin
+    if was is None:
+        return f"import {module} as {name}"
+    return f"from {'.' * level}{module} import {was}" + ("" if was == name else f" as {name}")
+
+
+def _import_sites(before: str, source: str, rel: str, baseline: Path, patch: Path,
+                  rows: AbstractSet[int]) -> List[Mutation]:
+    """For each import that now gives a name something else, the import it had (4.2.0).
+
+    ``from perm import strict as check`` made ``lax as check`` runs, is covered,
+    and has no operator. Code that only moved is the same code, and an import
+    whose module the patch removed cannot come back: neither is asked.
+    """
+    try:
+        old_tree, tree = ast.parse(before), ast.parse(source)
+    except (SyntaxError, ValueError):
+        return []
+    old, new = _import_origins(old_tree), _import_origins(tree)
+    local = {node.name: ast.dump(node) for node in old_tree.body
+             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+    kept = {ast.dump(node) for node in tree.body}
+    sites: List[Mutation] = []
+    for node in tree.body:
+        if not isinstance(node, (ast.Import, ast.ImportFrom)) or not rows & set(
+                range(node.lineno, node.end_lineno + 1)):  # type: ignore[operator]
+            continue
+        for alias in node.names:
+            name = alias.asname or alias.name
+            now = new.get(name)
+            if now is None or now[0] in _TYPING:
+                continue
+            if name in old and old[name][0] not in _TYPING:
+                was = _defined_as(patch, rel, old[name])
+                if was is None or was == _defined_as(patch, rel, now) or \
+                        _defined_as(baseline, rel, old[name]) == _defined_as(patch, rel, now):
+                    continue
+                back = "; " + _import_text(name, old[name])
+            elif local.get(name) in kept:
+                # The function above it stays: without the import, it answers again.
+                others = [ast.unparse(type(node)(**{**{f: getattr(node, f) for f in node._fields},
+                                                    "names": [one]})) for one in node.names if one is not alias]
+                sites.append(((node.lineno, node.col_offset), (node.end_lineno, node.end_col_offset),  # type: ignore[arg-type]
+                              "; ".join(others) or "pass"))
+                continue
+            else:
+                continue
+            end = (node.end_lineno, node.end_col_offset)
+            sites.append((end, end, back))  # type: ignore[arg-type]
+    return sites
+
+
+def _shape(line: str) -> List[str]:
+    """The tokens of ``line``, every name alike: a renamed variable is not another line."""
+    return ["n" if word.isidentifier() and not keyword.iskeyword(word) else word
+            for word in re.findall(r"\w+|[^\w\s]+", line)]
+
+
+def _row_tokens(source: str) -> Dict[int, List[tokenize.TokenInfo]]:
+    """The code of each row, without its comments and layout."""
+    rows: Dict[int, List[tokenize.TokenInfo]] = {}
+    layout = (tokenize.COMMENT, tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT, tokenize.ENDMARKER)
+    for token in tokenize.generate_tokens(io.StringIO(source).readline):
+        if token.type not in layout:
+            rows.setdefault(token.start[0], []).append(token)
+    return rows
+
+
+#: What a number may be written with: ``60 * 60``, ``-1``. No ``**`` or ``<<``: it is worked out here.
+_SUMS = frozenset("+ - * / // % ( )".split())
+
+
+_WORKED_OUT: Mapping[type, Callable[..., Any]] = {
+    ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod, ast.UAdd: operator.pos, ast.USub: operator.neg}
+
+
+def _sum_of(node: ast.AST) -> Any:
+    """What a sum of numbers comes to. The text is the patch's: nothing in it is run."""
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, ast.UnaryOp):
+        return _WORKED_OUT[type(node.op)](_sum_of(node.operand))
+    if isinstance(node, ast.BinOp):
+        return _WORKED_OUT[type(node.op)](_sum_of(node.left), _sum_of(node.right))
+    raise ValueError("not a sum of numbers")
+
+
+def _same_number(one: str, other: str) -> bool:
+    """``3600`` and ``60 * 60``."""
+    try:
+        return bool(_sum_of(ast.parse(one, mode="eval").body) == _sum_of(ast.parse(other, mode="eval").body))
+    except Exception:  # noqa: BLE001 -- ``1 / 0``, half a bracket: not known to be the same
+        return False
+
+
+def _value_sites(before: str, source: str, rows: Iterable[int]) -> List[Mutation]:
+    """For each of ``rows`` that differs from a lost line only in its values, those values back (4.2.0).
+
+    ``TTL = 60`` made ``TTL = 6000`` has no operator to break, and deleting it
+    stops the tests from running. A string counts only where it is compared:
+    ``role == "admin"`` decides, the words of a message do not.
+    """
+    try:
+        old, new = _row_tokens(before), _row_tokens(source)
+    except (tokenize.TokenError, SyntaxError):
+        return []
+    kept = {line.strip() for line in source.split("\n")}
+    lines = before.split("\n")
+    lost = [(row, tokens) for row, tokens in old.items() if lines[row - 1].strip() not in kept]
+    sites: List[Mutation] = []
+    for row in sorted(set(rows) & set(new)):
+        tokens = new[row]
+        words = {token.string for token in tokens}
+        compared = bool(words & {"==", "!="}) or ("in" in words and "for" not in words)
+
+        def is_value(token: tokenize.TokenInfo, strings: bool = compared) -> bool:
+            return (token.type == tokenize.NUMBER or token.string in ("True", "False", "None")
+                    or (strings and token.type == tokenize.STRING))
+
+        line = source.split("\n")[row - 1]
+        for old_row, was in sorted(lost, key=lambda pair: abs(pair[0] - row)):
+            changed = [(a, b) for a, b in zip(was, tokens) if a.string != b.string]
+            if len(was) == len(tokens) and changed and all(is_value(a) and is_value(b) for a, b in changed):
+                at, back = changed[0][1].start[1], ""
+                if all(b.end[0] == row and a.start[0] == a.end[0] for a, b in changed):
+                    for a, b in changed:
+                        back += line[at:b.start[1]] + a.string
+                        at = b.end[1]
+                    sites.append((changed[0][1].start, (row, at), back))
+                break
+            # The same value written as a sum: ``60`` made ``60 * 100``, ``0`` made ``-1``.
+            alike = [a.string == b.string for a, b in zip(was, tokens)]
+            head = alike.index(False) if False in alike else len(alike)
+            if head and is_value(tokens[head - 1]):
+                head -= 1
+            tail = 0
+            while (tail < min(len(was), len(tokens)) - head
+                   and was[-1 - tail].string == tokens[-1 - tail].string):
+                tail += 1
+            if tail and is_value(was[-tail]):  # the last number of a sum belongs to it
+                tail -= 1
+            olds, news = was[head:len(was) - tail], tokens[head:len(tokens) - tail]
+            if head and all(any(t.type == tokenize.NUMBER for t in side) for side in (olds, news)) and all(
+                    t.type == tokenize.NUMBER or t.string in _SUMS for t in olds + news):
+                back = lines[old_row - 1][olds[0].start[1]:olds[-1].end[1]]
+                if not _same_number(back, line[news[0].start[1]:news[-1].end[1]]):
+                    sites.append((news[0].start, news[-1].end, back))
+                break
+    return sites
+
+
+def _line_before(line: str, row: int, lost: Mapping[int, str]) -> str:
+    """The ``lost`` baseline line that ``line`` replaced: the most alike, then the nearest (4.2.0)."""
+    words = Counter(re.findall(r"\w+|[^\w\s]+", line))
+    return max(lost.items(), default=(0, ""), key=lambda was: (
+        sum((words & Counter(re.findall(r"\w+|[^\w\s]+", was[1]))).values()), -abs(was[0] - row)))[1]
+
+
+def _undoes(line: str, mutated: str, before: str) -> bool:
+    """Whether the mutant gives ``line`` back what ``before`` had there (4.2.0)."""
+    new, mutant, old = _shape(line), _shape(mutated), _shape(before)
+    # Two changes on one line, and the mutant undoes one of them: the second half.
+    return mutant == old or (
+        len(old) == len(new) == len(mutant)
+        and any(m == o != n for m, o, n in zip(mutant, old, new))
+        and 2 * sum(o == n for o, n in zip(old, new)) >= len(new))
+
+
+def _gives_back(source_lines: Sequence[str], site: Mutation, lost: Mapping[int, str]) -> bool:
+    """Whether applying ``site`` gives its line back what one of the ``lost`` ones had there."""
+    row = site[0][0]
+    line = " ".join(source_lines[row - 1:site[1][0]])
+    return _undoes(line, _apply(source_lines, *site)[row - 1], _line_before(line, row, lost))
+
+
+def _failed_claim(stdout: str, claimed: Sequence[str]) -> Optional[str]:
+    """The first claim pytest's summary names as failed, if it is one of ``claimed`` (4.2.0)."""
+    # The code under test can print such a line too, hence the check: a name
+    # that is not a claim's, or that does not fail again, decides nothing.
+    for name in re.findall(r"^(?:FAILED|ERROR) (\S.*?)(?: - .*)?$", stdout, re.M):
+        if any(name == one or name.startswith((one + "::", one + "[")) for one in claimed):
+            return name
+    return None
+
+
 def measure_mutation_score(
     baseline_dir: Path,
     patch_dir: Path,
@@ -2352,6 +2718,8 @@ def measure_mutation_score(
     coarse: set = set()
     #: Branch sites (:func:`_branch_sites`): real mutants, labelled apart.
     branchy: set = set()
+    #: Operator sites whose mutant undoes what the patch changed (4.2.0).
+    undoing: set = set()
     #: Removals put back (:func:`_removal_sites`), with what each puts back.
     #: They run as branch sites do, all of them, and count as statements do.
     removals: Dict[Tuple[str, Mutation], str] = {}
@@ -2416,6 +2784,8 @@ def measure_mutation_score(
         # grouped by line.
         operator_rows = set()
         source_lines = source.split("\n")
+        kept = {line.strip() for line in source_lines}
+        lost = {n: line for n, line in enumerate(before.split("\n"), 1) if line.strip() not in kept}
         for site in _mutants_in(source, 10_000, constants=mutate_constants):
             # A mutant that rebuilds the baseline (the patch turned ``-`` into
             # ``+``; the mutant turns it back) proves only what the claim
@@ -2432,6 +2802,17 @@ def measure_mutation_score(
             if site[0][0] in edited:
                 by_line.setdefault((rel, site[0][0]), []).append(site)
                 operator_rows.add(site[0][0])
+                if _gives_back(source_lines, site, lost):
+                    undoing.add((rel, site))
+        # The values a line had before, put back: like a statement, a kill of it
+        # never enters the ratio, and one that survives is a blind spot.
+        for site in [*_value_sites(before, source, edited),
+                     *_import_sites(before, source, rel, Path(baseline_dir), Path(patch_dir), edited)]:
+            if len(changed) == 1 and "\n".join(_apply(source_lines, *site)) == before:
+                continue  # the baseline again, which the claims already failed on
+            by_line.setdefault((rel, site[0][0]), []).append(site)
+            coarse.add((rel, site))
+            undoing.add((rel, site))
         # A branch line coverage cannot see goes first on its line, and every
         # branch site runs (see :func:`_plan`): nothing else can tell (3.0.3).
         for row, sites in _branch_sites(source, edited).items():
@@ -2441,14 +2822,19 @@ def measure_mutation_score(
         # Every changed line gets broken: a line no operator reaches gets a
         # statement-level site. Outside a census, a call on its own line and an
         # ``assert`` are left out (see :func:`_statement_sites`).
-        extra, missing = _statement_sites(source, edited, operator_rows,
+        listed, exported = _export_rows(before, source)
+        if exported and _export_reaches(Path(patch_dir), rel, exported):
+            listed, exported = set(), []
+        if exported:
+            detail.setdefault("exported_names_added", {})[rel] = exported  # type: ignore[index]
+        extra, missing = _statement_sites(source, edited - listed, operator_rows,
                                           skip=() if census_min > 0 else (ast.Expr, ast.Assert))
         for row, sites in extra.items():
             by_line.setdefault((rel, row), []).extend(sites)
             coarse.update((rel, site) for site in sites)
         uncovered_lines.extend(f"{rel}:{n}" for n in missing)
     total_sites = sum(len(v) for v in by_line.values())
-    plan, needed = _plan(by_line, branchy, max_mutants)
+    plan, needed = _plan(by_line, branchy | undoing, max_mutants)
     detail["added_files"] = pairing
     detail["mutants_needed"] = needed
     detail["unmutated_lines"] = sorted(uncovered_lines)
@@ -2525,7 +2911,11 @@ def measure_mutation_score(
                 shutil.rmtree(tree)
                 shutil.copytree(source, tree)
 
-        def _run(directory: Path = work):
+        def _run(directory: Path = work, only: Optional[str] = None):
+            if only is not None:
+                # One test, to see a failure happen twice (4.2.0).
+                runs = [_run_in(tree, [only]) for tree in (directory, twin) if tree is not None]
+                return next((r for r in runs if r.exit_code == PYTEST_TESTS_FAILED), runs[0])
             if twin is None:
                 return _run_in(directory, targets)
             # Each claim against the copy of its test file that judged it: a
@@ -2708,13 +3098,15 @@ def measure_mutation_score(
             }
             if checks.get(key) is not None:
                 entry["check"] = checks[key]
+            if key in undoing:
+                entry["undoes_change"] = True
             detail["mutants"].append(entry)  # type: ignore[union-attr]
             if mutant_source == original:
                 entry["result"] = "no-op"
                 continue
             jobs.append((entry, Path(rel), mutant_source, original))
 
-        def _attempt(directory: Path, job) -> Any:
+        def _attempt(directory: Path, job, only: Optional[str] = None) -> Any:
             """One run of one mutant in ``directory``: the outcome, or the exception."""
             _entry, rel, mutant_source, original = job
             # The oracle twin breaks with the tree it pairs with (one at a time).
@@ -2729,7 +3121,7 @@ def measure_mutation_score(
                     grown.get(rel.as_posix(), 0) + secrets.randbelow(64))
                 for target in targets_:
                     _write_like(target, padded, pristine / rel)
-                outcome = _run(directory)
+                outcome = _run(directory, only)
                 number = _entry.get("check")
                 if number is not None:
                     _entry["put_back"] = _how_it_ran([directory, twin or directory], rel.as_posix(), number)
@@ -2740,6 +3132,24 @@ def measure_mutation_score(
                 for target in targets_:
                     if target.exists():
                         _write_like(target, original, pristine / rel)
+
+        def _seen_twice(job, outcome) -> Any:
+            """The outcome that counts for a run that failed: the same mutant, run again (4.2.0).
+
+            A claim that fails one run in ten, or a process the kernel stopped
+            because the machine had no memory left, reads exactly like a kill.
+            The failing test alone is asked first; only if it does not fail
+            again do all the claims run, and that answer is the result.
+            """
+            name = _failed_claim(outcome.stdout, claimed)
+            if name is not None:
+                again = _attempt(work, job, name)
+                if not isinstance(again, BaseException) and again.exit_code == PYTEST_TESTS_FAILED:
+                    return again
+            return _attempt(work, job)
+
+        claimed = [*(targets or ()), *(oracle_targets or ())] or [
+            test_path + (f"::{test_id}" if test_id else "")]
 
         # (outcome, contended): contended runs had a neighbour.
         outcomes: List[Tuple[Any, bool]] = []
@@ -2806,6 +3216,15 @@ def measure_mutation_score(
                 entry["result"] = "harness-error"
                 entry["error"] = f"{type(outcome).__name__}: {outcome}"
                 continue
+            stopped = outcome.exit_code < 0 and not outcome.timed_out and outcome.exit_code != -signal.SIGXCPU
+            if stopped or outcome.exit_code == PYTEST_TESTS_FAILED:
+                first, outcome = outcome.exit_code, _seen_twice(job, outcome)
+                if isinstance(outcome, BaseException):
+                    entry["result"] = "harness-error"
+                    entry["error"] = f"{type(outcome).__name__}: {outcome}"
+                    continue
+                if outcome.exit_code != first:
+                    entry["first_exit_code"] = first
             code = outcome.exit_code
             where = f"{entry['file']}:{entry['line']}"
             if code != PYTEST_OK and entry.get("put_back", "ran") != "ran":
@@ -2821,7 +3240,9 @@ def measure_mutation_score(
                 counted += 1
                 killed += 1
                 entry["result"] = "killed"
-            elif reference_fast and (outcome.timed_out or (code < 0 and cpu_room)):
+            elif reference_fast and (outcome.timed_out or (code < 0 and cpu_room and code != -signal.SIGKILL)):
+                # Not SIGKILL: --cpu-seconds stops a run with SIGXCPU, so that
+                # one came from outside, from a machine out of memory (4.2.0).
                 # The unmutated claims finish well inside the limit; this
                 # mutant made them never finish. That is a detection.
                 counted += 1
@@ -2885,8 +3306,11 @@ def measure_mutation_score(
     # never enter it, so they cannot pad it -- and it is not strong.
     unjudged = [m for m in entries if m.get("kind") == "removal"  # type: ignore[union-attr]
                 and m.get("result") not in ("killed", "survived", "no-op")]
-    hidden = [m for m in entries if m.get("kind") in ("branch", "statement", "removal")  # type: ignore[union-attr]
-              and m.get("result") == "survived"]
+    # An operator mutant that undoes the patch's own change is not noise either:
+    # ``x > 0`` made ``x >= 0``, with zero never tried, merged at 12 of 13 on the
+    # kills of the tested code beside it (4.2.0).
+    hidden = [m for m in entries if m.get("result") == "survived"  # type: ignore[union-attr]
+              and (m.get("kind") in ("branch", "statement", "removal") or m.get("undoes_change"))]
     if hidden:
         detail["blind_spots"] = [f"{m['file']}:{m['line']} -> {m['replaces']}" for m in hidden]
         shown = _first_few(detail["blind_spots"])  # type: ignore[arg-type]
@@ -2898,6 +3322,13 @@ def measure_mutation_score(
                 f"code the patch removed is missed by no claim: putting it back changed "
                 f"nothing ({shown}). No claim shows the removal mattered, so no other "
                 "mutant speaks for it",
+            )
+        if all(m.get("undoes_change") for m in hidden):
+            return finish(
+                replace(result, blind_spots=len(hidden)),
+                f"a change the patch made is missed by no claim: undoing it changed nothing "
+                f"({shown}). No claim shows the old code from the new there, so no other mutant "
+                "speaks for it",
             )
         return finish(
             replace(result, blind_spots=len(hidden)),

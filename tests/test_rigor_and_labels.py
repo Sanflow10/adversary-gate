@@ -392,15 +392,15 @@ class TestMutantsInParallel(unittest.TestCase):
             self.assertEqual((m["result"], m.get("rerun_alone")), ("survived", -1), m)
 
     def test_a_cpu_limit_kill_is_not_rerun(self):
-        mutants = self._measure(SandboxResult(-9, "", "", False), cpu_seconds=10)
+        mutants = self._measure(SandboxResult(-24, "", "", False), cpu_seconds=10)
         for m in mutants:
             self.assertEqual((m["result"], m.get("by")), ("killed", "timeout"), m)
             self.assertNotIn("rerun_alone", m)
 
     def test_a_cpu_limit_kill_is_rerun_when_the_reference_was_close(self):
-        mutants = self._measure(SandboxResult(-9, "", "", False), cpu_seconds=3, reference_seconds=1.1)
+        mutants = self._measure(SandboxResult(-24, "", "", False), cpu_seconds=3, reference_seconds=1.1)
         for m in mutants:
-            self.assertEqual((m["result"], m.get("rerun_alone")), ("survived", -9), m)
+            self.assertEqual((m["result"], m.get("rerun_alone")), ("survived", -24), m)
 
 
 class TestMutantWorkersAreOptIn(unittest.TestCase):
@@ -1593,8 +1593,8 @@ class TestASecondLineIsJudgedByItsStatement(unittest.TestCase):
     Dropping such lines from the count was worse. The second line of a statement
     that never ran stopped counting at all, and a patch that broke ``mul`` there
     went from INCONCLUSIVE (0.67, in 3.0.0) to MERGE (1.0). The line still counts,
-    and it is covered when its statement ran. A docstring still counts and is never
-    covered, as in 3.0.0. Without the patch's source nothing is mapped.
+    and it is covered when its statement ran. A docstring does not count since
+    4.2.0. Without the patch's source nothing is mapped, and it still does.
     """
 
     SOURCE = ('def total(values):\n    """Sum the values.\n\n'
@@ -1627,9 +1627,9 @@ class TestASecondLineIsJudgedByItsStatement(unittest.TestCase):
             root = Path(directory)
             (root / "mod.py").write_text(self.SOURCE)
             ratio = covered_diff_ratio(self.DIFF, self.RAN, source_root=root)
-        # 9 lines count (the blank one never did); 7 is covered through 6, and
-        # the docstring lines 2, 4 and 5 are not covered.
-        self.assertEqual((ratio.changed_lines, ratio.covered_lines), (9, 6))
+        # 7 is covered through 6; the docstring lines 2, 4 and 5 are left out.
+        self.assertEqual((ratio.changed_lines, ratio.covered_lines), (6, 6))
+        self.assertEqual(ratio.excluded_text_lines, {"mod.py": (2, 4, 5)})
 
     def test_a_second_line_of_a_statement_that_never_ran_counts_against_the_patch(self):
         from adversary_gate.verifiers.coverage import covered_diff_ratio
@@ -1662,8 +1662,9 @@ class TestASecondLineIsJudgedByItsStatement(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "mod.py").write_text(self.SOURCE)
-            self.assertEqual(uncovered_lines(self.DIFF + readme, self.RAN, source_root=root),
-                             {"mod.py": [2, 4, 5]})
+            unrun = {"files": {"mod.py": {"executed_lines": [1, 8, 9, 10]}}}
+            self.assertEqual(uncovered_lines(self.DIFF + readme, unrun, source_root=root),
+                             {"mod.py": [6, 7]})
 
     def _tree(self, root: Path, claim_calls_mul: bool) -> None:
         claim = ("import calc\nimport other\n\n\ndef test_ops():\n    assert calc.add(2, 3) == 5\n"

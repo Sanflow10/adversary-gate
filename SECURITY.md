@@ -27,8 +27,9 @@ Only the newest release gets fixes. 3.0.22, the newest 3.x release, where the
 floating `v3` tag moves, has the 4.1.1 security fixes to the answers but the 3.0.18
 defaults: with `--sandbox auto` the tests run with no sandbox where bubblewrap
 cannot run, and the MCP server lets the agent name the baseline unless the
-operator pins one. 4.1.0, 3.0.21 and earlier have the wrong `MERGE`s
-the CHANGELOG lists under 4.1.1; 4.0.1, 3.0.20 and earlier also have the ones
+operator pins one. It does not have the 4.2.0 fixes: 4.1.1, 3.0.22 and earlier
+have the wrong `MERGE`s the CHANGELOG lists under 4.2.0; 4.1.0, 3.0.21 and
+earlier also have the ones under 4.1.1; 4.0.1, 3.0.20 and earlier also have the ones
 under 4.1.0; 4.0.0, 3.0.19 and earlier also have the one
 under 4.0.1, and 3.0.18 and earlier the ones under 4.0.0.
 
@@ -51,6 +52,10 @@ under 4.0.1, and 3.0.18 and earlier the ones under 4.0.0.
 
 ## Known limitations
 
+A `MERGE` says the claims notice when the changed code breaks. It does not say
+they ask every question that matters, and no tool can infer an intention nobody
+wrote down.
+
 These are open, deliberate, and are **not** reports unless you can show one of
 them produces a `MERGE` it should not:
 
@@ -64,6 +69,11 @@ them produces a `MERGE` it should not:
   your user id, and has no seccomp profile. It is containment for opportunistic code, not
   for code written to escape. For hostile input, run the whole gate in a
   container or VM.
+- **Installing the patch runs it, before the gate does.** `pip install -e .` on
+  the patch's checkout runs its build outside the sandbox, and leaves the
+  checkout on that interpreter's path, so any later start of it can run code
+  from there. The Action starts it once or twice to find pytest and coverage.
+  Keep secrets out of the job that judges a pull request you do not trust.
 - **`self_deception_index` measures decisions, not correctness** — and on logs
   this gate wrote it is `0` by construction (AG-029). A gate that is
   confidently wrong in both directions looks identical to one that is not.
@@ -91,6 +101,10 @@ them produces a `MERGE` it should not:
   as a strong test. Printing a pytest summary line and ending the process is
   the same thing in more steps. No runner can tell a test from one that only
   looks like it; review new tests that branch on the value they assert.
+- **An unstable test can still pass for a strong one, less often.** A mutant is
+  killed when the claims fail on it twice (4.2.0), which makes a chance failure
+  rare, not impossible. A claim that fails now and then is worth fixing before
+  its score is read.
 - **Only pytest and `--test-command` are executed.** There is no mutation
   adapter yet, so non-Python stacks cannot reach `MERGE` at all — that is a
   missing feature, not a bypass.
@@ -122,6 +136,11 @@ them produces a `MERGE` it should not:
   loader). A module that builds that name at run time, or runs the text through
   a library the gate does not know, is not caught. Look twice at a patch whose
   code opens a document the same patch changed.
+- **A docstring is read as text.** Its lines are left out of diff coverage
+  (4.2.0) and listed in `diff_coverage.docstring_lines_excluded`. A library that
+  finds docstrings by itself, or an unchanged module that reads them, can still
+  use one: read the docstrings a patch changes where help text or a prompt is
+  built from them.
 - **A check nobody wrote is not missed.** The gate judges the code a patch has.
   A new function that should ask whether this user may see this record, and does
   not, passes with a test of the allowed case. `MERGE` does not mean the access
@@ -134,7 +153,19 @@ them produces a `MERGE` it should not:
 - **A line changed in place is judged as a change.** Trading one condition for
   another, or cutting part of one out, is a line the patch wrote: the claims
   have to check what it does now, and nothing asks whether they miss what it
-  did before. Read the diff of a condition.
+  did before, unless all that changed is an operator, a number or a compared
+  string (4.2.0). Read the diff of a condition.
+- **Text another file reads is not followed.** A docstring the patch changed is
+  left out of coverage unless the changed files read docstrings (4.2.0). When a
+  file the patch did not touch takes a rule from it, a role or a command line,
+  nothing says so.
+- **Code that answers only the case tested passes.** `if total == 200: return
+  180` earns the `MERGE` the real discount does, when 200 is all a test asks.
+  Test more than one value, and the ones beside it.
+- **A value returned as a whole is judged as a whole.** A new
+  `return {"id": ..., "role": ...}` is broken by returning `None`, which a test
+  of `id` alone notices. That nothing checks `role` is not reported. Compare
+  whole results in tests of what a user may see.
 - **Code put back can fail for a reason the gate does not see.** A missing name
   or import is told apart from a claim that noticed (4.1.1); a dictionary key or
   a value that changed shape in the same patch is not.

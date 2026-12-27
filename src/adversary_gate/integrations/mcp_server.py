@@ -215,7 +215,8 @@ def verify_repo(
     code, not the tests; inconclusive means something was not measured -- say
     what. ``next_steps`` lists what would earn a MERGE (cover these lines, kill
     this surviving mutant, add a new test, fix the code); do them and call
-    again. It never asks you to edit an existing test, a harness file or a
+    again. Test the values beside the one a step names as well: code that answers
+    only the case tested earns the same MERGE as the rule it stands for. It never asks you to edit an existing test, a harness file or a
     floor, and doing so does not help: the baseline's tests are the oracle.
     """
     try:

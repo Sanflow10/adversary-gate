@@ -19,7 +19,7 @@ WEAKER = {"tests/test_ident.py": IDENT_TEST.replace("calc.ident(5) == 5", "calc.
 REVIEW = ("every claim held, but the patch rewrote or deleted tests the baseline shipped "
           "(tests/test_ident.py): the baseline's copies held on the patch's code, but what "
           "the patch's copies check was not measured; a person reviews the test change (a new "
-          "test in a file of its own needs no such review)")
+          "test that leaves the others as they were needs no such review)")
 
 
 class TestARewrittenTestBesideASourceChange(unittest.TestCase):
