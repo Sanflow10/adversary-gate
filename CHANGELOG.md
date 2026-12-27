@@ -11,7 +11,7 @@ Duas regras que este arquivo obedece, e que valem mais que o formato:
    release, e este projeto já sofreu com README dizendo uma coisa e pacote
    dizendo outra (ver [`docs/AUDITORIA_CONFRONTO_v2.0.2.md`](docs/AUDITORIA_CONFRONTO_v2.0.2.md)).
 
-Versions before 4.1.1 are unsupported, except 3.0.22, the newest 3.x release;
+Versions before 4.2.1 are unsupported, except 3.0.23, the newest 3.x release;
 their sections below are history.
 
 Versions before 3.0.4 are no longer distributed: their tags, GitHub Releases
@@ -33,9 +33,9 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
 
 ---
 
-## [Unreleased]
+## [3.0.23] — 2026-12-27
 
-The security fixes under 4.2.0, for workflows on `@v3`, with 3.0.22's
+The security fixes under 4.2.0 and 4.2.1, for workflows on `@v3`, with 3.0.22's
 defaults: 3.0.22 has the same wrong `MERGE`s. The other 4.2.0 changes (docstring
 lines and `.pyi` files left out of coverage, a test added in the middle of a
 file, `try:` and `__all__`, `weakened_rules`) are not here. Upgrade to 4.2 for
@@ -56,6 +56,10 @@ A mutant now has to fail the tests twice, so the mutation step takes longer.
   merge beside enough tested code. So could a changed number (`TTL = 60` made
   `TTL = 6000`), which had no mutant at all. Both are blind spots now, and the
   answer is `INCONCLUSIVE` whatever the ratio. A `MERGE` with a survivor names it.
+- **A changed line is compared with its own function or class.** The old line was
+  looked for in the whole file, so a change was not undone while another
+  function, or a text, still had the same line. 4.2.0 has this one too; 4.2.1
+  fixes it there.
 - **An import that gives a name something else has to be noticed.** `from perm
   import strict as check` made `lax as check` is covered, has no operator, and
   could merge. The import the baseline had is put back, unless the code only

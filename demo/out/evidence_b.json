@@ -1,6 +1,6 @@
 {
-  "record_id": "13c1fb4bbb064b7983f563dc758f3e6d",
-  "ts": "2026-12-25T18:08:00.074832+00:00",
+  "record_id": "4d34e898d10b4a4bb80a7fd47f099250",
+  "ts": "2026-12-27T19:00:47.090809+00:00",
   "kind": "decision",
   "decision": "inconclusive",
   "rounds_used": 4,
@@ -82,7 +82,7 @@
     },
     "reference_run": {
       "exit_code": 0,
-      "seconds": 0.398,
+      "seconds": 0.404,
       "hang_counts_as_kill": true,
       "signal_counts_as_kill": true
     },
@@ -150,7 +150,7 @@
   },
   "discovery": null,
   "coverage_floor": 0.8,
-  "gate_version": "3.0.22",
+  "gate_version": "3.0.23",
   "policy": {
     "test_support": [],
     "triage": "none",
