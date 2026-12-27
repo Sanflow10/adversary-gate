@@ -72,6 +72,15 @@ class TestADeclaredPlugin(_Trees):
         text = "# x = pkg.extra\n[console_scripts]\nx = pkg.cli:main\n\n[gui_scripts]\ny = pkg.cli:main\n"
         self.assertEqual(self.drift({}, {"x.egg-info/entry_points.txt": text, "x.egg-info/PKG-INFO": "Name: x\n"}), {})
 
+    def test_only_package_metadata_the_project_can_load_counts(self):
+        for what, files in (
+            ("somebody else's code", {"node_modules/x.egg-info/entry_points.txt": PLUGIN}),
+            ("a folder of another kind", {"pkg/entry_points.txt": PLUGIN}),
+            ("metadata that declares nothing", {"x.egg-info/PKG-INFO": "Name: x\n"}),
+        ):
+            with self.subTest(what=what):
+                self.assertEqual(self.drift({}, files), {})
+
     def test_the_same_metadata_on_both_sides(self):
         self.assertEqual(self.drift({"x.egg-info/entry_points.txt": PLUGIN}, {"pkg/a.py": "x = 1\n"}), {})
 

@@ -60,6 +60,10 @@ class TextNothingRuns(unittest.TestCase):
         self.assertEqual(got.ratio, 0.5)
         self.assertEqual(self.missing, {"app.py": [6]})
 
+    def test_the_second_line_of_a_statement_ran_with_the_first(self):
+        got = self.measure({"app.py": "x = max(\n    1,\n    2)\n"}, [1])
+        self.assertEqual((got.ratio, self.missing), (1.0, {}))
+
     def test_only_a_docstring_is_one(self):
         for body, row in (('def f():\n    x = 1\n    """not one"""\n', 3),
                           ('def f():\n    x = """not one"""\n', 2),

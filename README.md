@@ -292,10 +292,16 @@ that executed the lines the pull request changed. Name them yourself with
 `claims` (one `path::test` per line) or `test-path` + `test-id` (one id per
 line); either one turns discovery off unless `discover-claims: 'true'`.
 
+**Watch it before you let it block.** Many correct pull requests get
+`INCONCLUSIVE` at first: the change is small, or a line has no test. So start
+with `continue-on-error: true` on the gate's step. It then blocks nothing, a
+`BLOCK` included; read the reasons in the job's log for a few weeks, then take
+the line out and make the check required ([Rolling it out](#rolling-it-out)).
+
 **Any non-zero exit fails the step, and that is the safe default.** `BLOCK`
 (1), `INCONCLUSIVE` (2) and a usage or harness error (3/4) all turn the check
-red. Do not add `continue-on-error` and stop there: that lets a `BLOCK` through
-along with everything else. If some pull requests are `INCONCLUSIVE` by nature
+red. Once the trial is over, do not leave `continue-on-error` on by itself: it
+lets a `BLOCK` through along with everything else. If some pull requests are `INCONCLUSIVE` by nature
 (a change to C++ or SQL, which the gate runs but cannot measure), keep the step
 from failing and branch on the `exit-code` output instead (2.13.0 and later):
 
