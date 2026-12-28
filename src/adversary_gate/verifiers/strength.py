@@ -1800,13 +1800,14 @@ def _one_per_line(source: str) -> str:
         return source
 
 
-def _functions(tree: Optional[ast.AST]) -> List[Tuple[str, ast.AST]]:
-    """Each function, whatever holds it, with its dotted name."""
+def _functions(tree: Optional[ast.AST], kinds: Tuple[type, ...] = (ast.FunctionDef, ast.AsyncFunctionDef)
+               ) -> List[Tuple[str, ast.AST]]:
+    """Each function (or each of ``kinds``), whatever holds it, with its dotted name."""
     found: List[Tuple[str, ast.AST]] = []
     queue = [("", tree)] if tree else []
     for prefix, node in queue:  # grows while it is read
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            found.append((prefix + node.name, node))
+        if isinstance(node, kinds):
+            found.append((prefix + node.name, node))  # type: ignore[attr-defined]
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             prefix += node.name + "."
         queue.extend((prefix, child) for child in ast.iter_child_nodes(node))
@@ -2476,6 +2477,38 @@ def _same_number(one: str, other: str) -> bool:
         return False
 
 
+def _lost_here(before: str, source: str) -> Dict[int, Dict[int, str]]:
+    """For each row of ``source``, the baseline lines its own function or class lost (4.2.1)."""
+    # A line looked for in the whole file was not lost while another function,
+    # or a text, still had the same one: ``if x > 0:`` made ``if x >= 0:``
+    # beside a second ``if x > 0:`` merged with zero never tried.
+    try:
+        old_tree, tree = ast.parse(before), ast.parse(source)
+    except (SyntaxError, ValueError):
+        return {}
+    old, new = before.split("\n"), source.split("\n")
+    old_code, new_code = set(_code_rows(old, old_tree)), set(_code_rows(new, tree))
+    old_text, new_text = _inside_text(old_tree), _inside_text(tree)
+    kinds = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    pairs = _same_functions(_functions(old_tree, kinds), _functions(tree, kinds)).values()
+    scopes = [(set(range(len(old))), set(range(len(new)))), *((_rows_of(a), _rows_of(b)) for a, b in pairs)]
+    found: Dict[int, Dict[int, str]] = {}
+    for was, now in scopes:
+        # What another one inside it holds is that one's. A function on one side
+        # only, a new name for an old one, stays with what is around it.
+        inner = [(a, b) for a, b in scopes[1:] if a < was]
+        was = sorted((was - set().union(*(a for a, _ in inner))) & old_code)
+        now = sorted((now - set().union(*(b for _, b in inner))) & new_code)
+        lost: Dict[int, str] = {}
+        for tag, i1, i2, _, _ in difflib.SequenceMatcher(
+                None, [(row in old_text, old[row].strip()) for row in was],
+                [(row in new_text, new[row].strip()) for row in now], autojunk=False).get_opcodes():
+            if tag != "equal":
+                lost.update((row + 1, old[row]) for row in was[i1:i2])
+        found.update((row + 1, lost) for row in now)
+    return found
+
+
 def _value_sites(before: str, source: str, rows: Iterable[int]) -> List[Mutation]:
     """For each of ``rows`` that differs from a lost line only in its values, those values back (4.2.0).
 
@@ -2491,7 +2524,9 @@ def _value_sites(before: str, source: str, rows: Iterable[int]) -> List[Mutation
     lines = before.split("\n")
     lost = [(row, tokens) for row, tokens in old.items() if lines[row - 1].strip() not in kept]
     sites: List[Mutation] = []
-    for row in sorted(set(rows) & set(new)):
+    here = _lost_here(before, source)
+    pools = [(row, [(at, old[at]) for at in here.get(row, ()) if at in old]) for row in sorted(set(rows) & set(new))]
+    for row, pool in [*pools, *((row, lost) for row, _ in pools)]:
         tokens = new[row]
         words = {token.string for token in tokens}
         compared = bool(words & {"==", "!="}) or ("in" in words and "for" not in words)
@@ -2501,7 +2536,7 @@ def _value_sites(before: str, source: str, rows: Iterable[int]) -> List[Mutation
                     or (strings and token.type == tokenize.STRING))
 
         line = source.split("\n")[row - 1]
-        for old_row, was in sorted(lost, key=lambda pair: abs(pair[0] - row)):
+        for old_row, was in sorted(pool, key=lambda pair: abs(pair[0] - row)):
             changed = [(a, b) for a, b in zip(was, tokens) if a.string != b.string]
             if len(was) == len(tokens) and changed and all(is_value(a) and is_value(b) for a, b in changed):
                 at, back = changed[0][1].start[1], ""
@@ -2529,7 +2564,7 @@ def _value_sites(before: str, source: str, rows: Iterable[int]) -> List[Mutation
                 if not _same_number(back, line[news[0].start[1]:news[-1].end[1]]):
                     sites.append((news[0].start, news[-1].end, back))
                 break
-    return sites
+    return list(dict.fromkeys(sites))
 
 
 def _line_before(line: str, row: int, lost: Mapping[int, str]) -> str:
@@ -2785,6 +2820,7 @@ def measure_mutation_score(
         operator_rows = set()
         source_lines = source.split("\n")
         kept = {line.strip() for line in source_lines}
+        here = _lost_here(before, source)
         lost = {n: line for n, line in enumerate(before.split("\n"), 1) if line.strip() not in kept}
         for site in _mutants_in(source, 10_000, constants=mutate_constants):
             # A mutant that rebuilds the baseline (the patch turned ``-`` into
@@ -2802,7 +2838,7 @@ def measure_mutation_score(
             if site[0][0] in edited:
                 by_line.setdefault((rel, site[0][0]), []).append(site)
                 operator_rows.add(site[0][0])
-                if _gives_back(source_lines, site, lost):
+                if any(_gives_back(source_lines, site, some) for some in (lost, here.get(site[0][0], {}))):
                     undoing.add((rel, site))
         # The values a line had before, put back: like a statement, a kill of it
         # never enters the ratio, and one that survives is a blind spot.
