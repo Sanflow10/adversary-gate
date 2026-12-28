@@ -33,7 +33,7 @@ the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
 
 ---
 
-## [3.0.23] — 2026-12-27
+## [3.0.23] — 2026-12-28
 
 The security fixes under 4.2.0 and 4.2.1, for workflows on `@v3`, with 3.0.22's
 defaults: 3.0.22 has the same wrong `MERGE`s. The other 4.2.0 changes (docstring
