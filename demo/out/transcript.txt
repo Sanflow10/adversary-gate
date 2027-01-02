@@ -1,5 +1,5 @@
-AdversaryGate v4.2.1 — demonstração ao vivo
-repositório: fix421
+AdversaryGate v4.3.0 — demonstração ao vivo
+repositório: next-43-wip
 
   Três cenários. B e C são o mesmo patch: mesmo código, mesmos
   testes, mesma execução. A única diferença é que C trouxe evidência.
@@ -8,8 +8,8 @@ repositório: fix421
   CENÁRIO A — patch quebra o teste
 ==========================================================================
   $ adversary-gate \
-      --baseline /tmp/ag-demo-kulxek7w/baseline
-      --patch /tmp/ag-demo-kulxek7w/patch_broken
+      --baseline /tmp/ag-demo-tnnw9oyr/baseline
+      --patch /tmp/ag-demo-tnnw9oyr/patch_broken
       --test-path test_sum.py
       --test-id test_ops
       --coverage-source untrusted
@@ -21,14 +21,14 @@ repositório: fix421
     coverage    : 1.0   (source=untrusted)
     força suíte : None   (limite inferior None, medida=True)
     suíte total : ran=True
-    tempo       : 6.0s
+    tempo       : 5.9s
 
 ==========================================================================
   CENÁRIO B — patch limpo, SEM evidência de cobertura
 ==========================================================================
   $ adversary-gate \
-      --baseline /tmp/ag-demo-kulxek7w/baseline
-      --patch /tmp/ag-demo-kulxek7w/patch_clean
+      --baseline /tmp/ag-demo-tnnw9oyr/baseline
+      --patch /tmp/ag-demo-tnnw9oyr/patch_clean
       --test-path test_sum.py
       --test-id test_ops
 
@@ -38,18 +38,18 @@ repositório: fix421
     coverage    : None   (source=none)
     força suíte : 1.0   (limite inferior 0.7527, medida=True)
     suíte total : ran=True
-    tempo       : 9.9s
+    tempo       : 9.6s
 
 ==========================================================================
   CENÁRIO C — patch limpo, COM evidência de cobertura
 ==========================================================================
   $ adversary-gate \
-      --baseline /tmp/ag-demo-kulxek7w/baseline
-      --patch /tmp/ag-demo-kulxek7w/patch_clean
+      --baseline /tmp/ag-demo-tnnw9oyr/baseline
+      --patch /tmp/ag-demo-tnnw9oyr/patch_clean
       --test-path test_sum.py
       --test-id test_ops
-      --diff /tmp/ag-demo-kulxek7w/change.diff
-      --coverage-json /tmp/ag-demo-kulxek7w/coverage.json
+      --diff /tmp/ag-demo-tnnw9oyr/change.diff
+      --coverage-json /tmp/ag-demo-tnnw9oyr/coverage.json
 
     exit code   : 0
     decision    : merge
@@ -57,7 +57,7 @@ repositório: fix421
     coverage    : 1.0   (source=computed)
     força suíte : 1.0   (limite inferior 0.7527, medida=True)
     suíte total : ran=True
-    tempo       : 9.8s
+    tempo       : 9.7s
 
 ==========================================================================
   ARTEFATO DE EVIDÊNCIA — cenário C (demo/out/evidence_c.json)

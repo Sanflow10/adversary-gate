@@ -8,6 +8,7 @@ file had changed beside the fix, with neither named.
 from __future__ import annotations
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -18,6 +19,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 import test_suite_red_on_both_sides as harness  # noqa: E402
 from adversary_gate.cli import EXIT_INCONCLUSIVE  # noqa: E402
+from test_measurement_gaps import _cli_tree  # noqa: E402
 
 API = "import inspect\n\nimport pytest\n\nfrom pkg.calc import price\n\nONE = len(inspect.signature(price).parameters) == 1\n\n\n"
 CASES = {
@@ -53,6 +55,26 @@ class TestAChangeTooSmallToMeasure(unittest.TestCase):
                 self.assertEqual(code, EXIT_INCONCLUSIVE, payload["reason"])
                 self.assertIn(said, payload["reason"])
                 self.assertIsNone(payload["human_review"])
+
+    def test_what_is_only_told_or_could_not_run_is_for_who_signs(self):
+        """Neither takes the review away, nor asks for a test; the person reads both (4.3.0)."""
+        rate = 'OLD, NEW = "br", "us"\n\n\ndef rate_of(code):\n    return {OLD: 1}[code] * 10\n\n\nRATE = rate_of(OLD)\n'
+        tag = "def tag(name, extra):\n    label = name\n    return label\n\n\ndef add(a, b):\n    return a\n"
+        for name, before, after, old, new, said in (
+            ("told", tag, tag.replace("label = name", "label = extra").replace("return a\n", "return a + b\n"),
+             "shop.add(1, 0) == 1", "shop.tag('x', 'x') == 'x' and shop.add(1, 2) == 3", "from the old ones: shop.py:2 was label = name"),
+            ("not run", rate, rate.replace("{OLD: 1}", "{NEW: 2}").replace("rate_of(OLD)", "rate_of(NEW)"),
+             "shop.NEW == 'us'", "shop.RATE == 20", "could not be tried at shop.py:8"),
+        ):
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                test = "import shop\n\n\ndef test_{}():\n    assert {}\n"
+                _, payload = _cli_tree(Path(directory), {"shop.py": before, "test_shop.py": test.format("old", old)},
+                                       {"shop.py": after, "test_shop.py": test.format("old", old), "test_new.py": test.format("new", new)},
+                                       ["test_new.py::test_new", "test_shop.py::test_old"], "--full-suite-path", ".")
+                self.assertEqual(payload["decision"], "inconclusive", payload["reason"])
+                self.assertEqual((payload["human_review"] or {}).get("kind"), "small_change", payload["reason"])
+                self.assertIn(said, payload["human_review"]["why"])
+                self.assertNotIn("kill_mutant", [step["action"] for step in payload["next_steps"]])
 
 
 if __name__ == "__main__":

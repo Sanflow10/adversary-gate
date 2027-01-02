@@ -23,11 +23,12 @@ Concretely, the report-worthy class includes:
 
 ## Supported versions
 
-Only the newest release gets fixes. 3.0.23, the newest 3.x release, where the
-floating `v3` tag moves, has the 4.2.1 security fixes to the answers but the 3.0.18
+Only the newest release gets fixes. 4.2.1 has the wrong `MERGE`s the CHANGELOG
+lists under 4.3.0. 3.0.23, the newest 3.x release, where the floating `v3` tag
+moves, has them too: it stops at the 4.2.1 security fixes to the answers, with the 3.0.18
 defaults: with `--sandbox auto` the tests run with no sandbox where bubblewrap
 cannot run, and the MCP server lets the agent name the baseline unless the
-operator pins one. 4.2.0 has the wrong `MERGE` the CHANGELOG lists under 4.2.1;
+operator pins one. 4.2.0 also has the one listed under 4.2.1;
 4.1.1, 3.0.22 and earlier also have the wrong `MERGE`s listed under 4.2.0; 4.1.0, 3.0.21 and
 earlier also have the ones under 4.1.1; 4.0.1, 3.0.20 and earlier also have the ones
 under 4.1.0; 4.0.0, 3.0.19 and earlier also have the one
@@ -101,10 +102,21 @@ them produces a `MERGE` it should not:
   as a strong test. Printing a pytest summary line and ending the process is
   the same thing in more steps. No runner can tell a test from one that only
   looks like it; review new tests that branch on the value they assert.
+- **The claims run on Python started the default way.** `python -O` leaves out
+  every `assert` and what `__debug__` guards. One the patch adds or changes
+  goes to a person, and one it deletes is put back to see whether a claim
+  notices; one it leaves as it was is not looked for, so a program run with `-O` can let through what a claim
+  saw refused.
 - **An unstable test can still pass for a strong one, less often.** A mutant is
   killed when the claims fail on it twice (4.2.0), which makes a chance failure
   rare, not impossible. A claim that fails now and then is worth fixing before
   its score is read.
+- **A test that already failed can hide what the patch broke.** When the full
+  suite fails on both sides, the gate looks for tests that fail now and did not
+  before (4.1.0). One that failed before is not among them, and the patch can
+  still merge. `execution.full_suite_compared` counts those tests; the reason
+  does not mention them. Repair them, or have a person read what they test,
+  before relying on a `MERGE`.
 - **Only pytest and `--test-command` are executed.** There is no mutation
   adapter yet, so non-Python stacks cannot reach `MERGE` at all — that is a
   missing feature, not a bypass.
@@ -152,27 +164,54 @@ them produces a `MERGE` it should not:
   definition a patch deletes.
 - **A line changed in place is judged as a change.** Trading one condition for
   another, or cutting part of one out, is a line the patch wrote: the claims
-  have to check what it does now, and nothing asks whether they miss what it
-  did before, unless all that changed is an operator, a number or a compared
-  string (4.2.0). Read the diff of a condition.
+  have to check what it does now. The old line is usually put back. If
+  it decides something (a condition, a comparison, a call traded for another
+  function, or an argument added or traded on the same line as its call) and no
+  claim notices, the patch is held (4.3.0; an operator, a number or a compared
+  string since 4.2.0). Other lines can still merge:
+  `mutation.unnoticed_lines` lists the ones the gate tried, and not every one
+  of them is tried. Among those are a call dropped from a line, another name
+  returned, and an argument on a line of its own, as code formatters write
+  them: one traded there may only be listed, and one added there may not be
+  named at all. Text changed inside
+  quotes is asked about in some places, such as a comparison (4.2.0), and not
+  in others: there the patch can merge with no claim noticing the new words,
+  and the answer may not name the line. Read every string a patch changes, and
+  the rest of the diff.
 - **Text another file reads is not followed.** A docstring the patch changed is
   left out of coverage unless the changed files read docstrings (4.2.0). When a
   file the patch did not touch takes a rule from it, a role or a command line,
   nothing says so.
-- **Code that answers only the case tested passes.** `if total == 200: return
-  180` earns the `MERGE` the real discount does, when 200 is all a test asks.
-  Test more than one value, and the ones beside it.
-- **An error the patch discards is not reported.** `try: store.commit()` with
-  `except Exception: pass` around it merges when the tests never make the commit
-  fail, or only check that nothing was raised. Read every new `except`, and test
-  what the caller sees when the call fails.
+- **Code that answers only the case tested can pass.** An `if total == 200:
+  return 180` the patch adds needs a claim that does not go into it (4.3.0). The
+  same answer written in another shape can earn the `MERGE` the real discount
+  does. Test more than one value, and the ones beside it.
+- **Who goes past a check is asked only where the patch wrote an `if`.** One
+  with no `else` needs a claim that is not let in (4.3.0). The same exception
+  written another way can merge. Read whatever a patch puts around a check, and
+  the data the check reads.
+- **An error the patch discards passes when a test accepts it.** `try:
+  store.commit()` with `except Exception: pass` around it usually goes to a
+  person when no claim makes the commit fail (4.3.0). When one does and only checks that
+  nothing was raised, it merges. Read every new `except`, and test what the
+  caller sees when the call fails.
 - **A value returned as a whole is judged as a whole.** A new
   `return {"id": ..., "role": ...}` is broken by returning `None`, which a test
-  of `id` alone notices. That nothing checks `role` is not reported. Compare
-  whole results in tests of what a user may see.
-- **Code put back can fail for a reason the gate does not see.** A missing name
-  or import is told apart from a claim that noticed (4.1.1); a dictionary key or
-  a value that changed shape in the same patch is not.
+  of `id` alone notices. A string or number the file did not have, a new key
+  included, is changed as well (4.3.0). Under a key that was already there, a
+  value computed or taken from a name is not, and that nothing checks it is not
+  reported. Compare whole results in tests of what a user may see.
+- **Code put back can fail for a reason the gate does not see.** When the
+  patch removed the code, a missing name or import is told apart from a claim
+  that noticed (4.1.1); a dictionary key or a value that changed shape in the
+  same patch is not. When an old line goes back over a new one (4.3.0), a name
+  it no longer has there can count as noticed, and the patch can merge. Where a
+  patch renames or deletes something and changes a line that used it, read the
+  line.
+- **Code moved inside a file can read as unchanged.** What the patch wrote is
+  read from a line diff. A block taken out of one function and put in another
+  can be matched with itself there, and no question is asked of it where it is
+  now. Read a diff that moves code for what each function does after it.
 - **What a copy leaves behind is not judged.** Code copied to a new file is
   judged as new code: the gate does not compare it with the file it came from.
   Read a moved or copied module against its original.

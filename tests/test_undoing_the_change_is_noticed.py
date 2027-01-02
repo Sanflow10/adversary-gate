@@ -48,7 +48,9 @@ class TestUndoingTheChangeIsNoticed(unittest.TestCase):
         self.assertEqual(payload["mutation"]["blind_spots"], ["ship.py:2 -> >"])
         self.assertTrue(payload["mutation"]["interval"][0] >= 0.75, payload["mutation"]["interval"])
         self.assertIn({"action": "kill_mutant", "file": "ship.py", "line": 2, "mutation": ">",
-                       "why": "this change to the patched line went unnoticed by every claim"},
+                       "why": "this change to the patched line went unnoticed by every claim; say what the "
+                              "line should do before writing the test, and ask a person if that is not "
+                              "known: a test copied from what the code does today keeps its bugs"},
                       payload["next_steps"])
 
     def test_the_old_line_still_there_somewhere_else(self):
@@ -71,9 +73,23 @@ class TestUndoingTheChangeIsNoticed(unittest.TestCase):
         # New code: there is no old line this mutant could give back.
         extra = "\n\ndef cap(n):\n    return 1 if n > 9 else 0\n"
         payload = self._run(SHIP, CLAIM.replace("import mix\n", "import cap, mix\n")
-                            + "    assert cap(50) == 1\n    assert cap(1) == 0\n", extra)
+                            + "    assert cap(50) == 1\n    assert cap(10) == 1\n    assert cap(1) == 0\n", extra)
         self.assertEqual(payload["decision"], "merge", payload["reason"])
         self.assertIn("; 1 mutant(s) no claim noticed, within the floor: mix.py:19", payload["reason"])
+        self.assertEqual([m["replaces"] for m in payload["mutation"]["mutants"]
+                          if (m["file"], m["line"], m["result"]) == ("mix.py", 19, "survived")], [">="])
+
+    def test_a_limit_tried_only_far_from_it(self):
+        """What 4.3.0 asks more of honest code: until 4.2.1 the first of these merged."""
+        extra = "\n\ndef cap(n):\n    return 1 if n > 9 else 0\n"
+        for name, more in (("far", ""), ("at the limit, and not past it", "    assert cap(9) == 0\n")):
+            with self.subTest(name):
+                payload = self._run(SHIP, CLAIM.replace("import mix\n", "import cap, mix\n")
+                                    + "    assert cap(50) == 1\n    assert cap(1) == 0\n" + more, extra)
+                self.assertEqual(payload["decision"], "inconclusive", payload["reason"])
+                self.assertIn("no claim uses a value the patch decides by (mix.py:19)", payload["reason"])
+                self.assertIn("the first value on each side", payload["reason"])
+                self.assertEqual(payload["mutation"]["blind_spots"], ["mix.py:19 -> 44"])
 
 
     TOKEN = ("TTL = 60\n\n\ndef lock(now, ttl=30):\n    return now + ttl\n\n\n"
@@ -369,9 +385,10 @@ class TestWhatIsPlanned(unittest.TestCase):
     def _undo(self, detail):
         return [(m["file"], m["line"], m["replaces"]) for m in detail["mutants"] if m.get("undoes_change")]
 
-    def test_a_value_given_back_unless_that_is_the_baseline(self):
+    def test_a_value_given_back(self):
         one = {"a.py": "TTL = 60\nMAX = 5\n"}
-        self.assertEqual(self._undo(self._plan(one, {"a.py": "TTL = 6000\nMAX = 5\n"})), [])
+        self.assertEqual(self._undo(self._plan(one, {"a.py": "TTL = 6000\nMAX = 5\n"})),
+                         [("a.py", 1, "60")])  # the baseline whole: a claim may pass there too
         self.assertEqual(self._undo(self._plan(one, {"a.py": "TTL = 6000\nMAX = 50\n"})),
                          [("a.py", 1, "60"), ("a.py", 2, "5")])
         self.assertEqual(self._undo(self._plan(one, {"a.py": "TTL = 6000\nMAX = 5\n", "b.py": "x = 1\n"})),

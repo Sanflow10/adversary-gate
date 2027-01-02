@@ -26,6 +26,7 @@ from __future__ import annotations
 import re
 from typing import AbstractSet, Dict, FrozenSet, List, Mapping, Optional
 
+from adversary_gate.core.exitmap import PYTEST_TESTS_FAILED
 from adversary_gate.sandbox.runner import summary_lines, without_colour
 
 #: ``pytest --collect-only``'s count line: ``5 tests collected in 0.01s``,
@@ -141,3 +142,50 @@ def skip_sites(stdout: str, total: int, by_file: AbstractSet[str]) -> Optional[D
 def skipped_more(on_patch: Mapping[str, int], on_baseline: Mapping[str, int]) -> List[str]:
     """The places where more tests skip on the patch's code than on the baseline."""
     return sorted(place for place, count in on_patch.items() if count > on_baseline.get(place, 0))
+
+
+def skipped(stdout: str) -> int:
+    """Tests pytest's count lines say were skipped or xfailed.
+
+    Summed over every count line: a test can print one of its own, which only
+    adds, and never removes pytest's.
+    """
+    return sum(
+        int(count)
+        for line in summary_lines(stdout)
+        for count in re.findall(r"(\d+) (?:skipped|xfailed)\b", line)
+    )
+
+
+def suite_failures(on_patch, on_baseline) -> Optional[Dict[str, List[str]]]:
+    """Which tests fail where, for a suite red on both sides (4.1.0), or ``None``."""
+    # Each side is a list of (output, collected ids, exit code) runs: the
+    # baseline's tests and the patch's own on the patch's code; the baseline
+    # twice. ``new`` failed on the patch's code and in no baseline run,
+    # ``flaky`` in some but not all of them, ``fixed`` in every baseline run
+    # and not on the patch's code. ``None`` when any run cannot be read: its
+    # lines do not add up, or they disagree with its exit code (1 and nothing
+    # failed, or something failed under any other code; an interrupted run is
+    # refused by its lines).
+    def failing(runs):
+        sets = []
+        for out, ids, code in runs:
+            found = failing_ids(out, ids) if ids is not None else None
+            if found is None or bool(found) != (code == PYTEST_TESTS_FAILED):
+                return None
+            sets.append(found)
+        return sets
+
+    patch_sets, baseline_sets = failing(on_patch), failing(on_baseline)
+    if patch_sets is None or baseline_sets is None:
+        return None
+    red = frozenset().union(*patch_sets)
+    always = frozenset.intersection(*baseline_sets)
+    ever = frozenset().union(*baseline_sets)
+    return {
+        "new": sorted(red - ever),
+        "flaky": sorted(red & (ever - always)),
+        "fixed": sorted(always - red),
+        "failing_on_patch": sorted(red),
+        "failing_on_baseline": sorted(always),
+    }

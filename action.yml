@@ -141,7 +141,7 @@ inputs:
     description: >-
       'fail' (default) or 'review'. A change too small to measure -- every
       claim held, coverage met, every changed line broken by a mutant and all
-      of them killed, but too few for the strength floor -- is INCONCLUSIVE
+      that count killed, but too few for the strength floor -- is INCONCLUSIVE
       (exit 2).
       With 'review', that one case passes the step with a warning that a
       person must review the change, and review-required is 'true'; every
@@ -149,6 +149,10 @@ inputs:
       The step then succeeds, so auto-merge or a merge bot can merge the
       change with no one looking, unless the branch requires an approving
       review. Require one, or act on the review-required output.
+      From 4.3.0 fewer patches qualify: the step fails when a question 4.3.0
+      asks goes unnoticed. A changed line that decides nothing does not fail it.
+      The warning may name that line, but not when it is the only change: read
+      the diff.
     required: false
     default: 'fail'
   bug-kind:

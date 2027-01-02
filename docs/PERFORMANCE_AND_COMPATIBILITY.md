@@ -21,8 +21,8 @@ discarded:
 
 **Read what runs before you judge that number.** One decision starts pytest
 many times: each claim three times on each side by default (five for
-`--bug-kind performance`, a hundred for `concurrency`), each mutant once, and
-the collateral suite on both sides. Each start pays Python + pytest startup —
+`--bug-kind performance`, a hundred for `concurrency`), each mutant once, again
+when the claims fail on it, and the collateral suite on both sides. Each start pays Python + pytest startup —
 **2,29 s here**, because this machine auto-loads **9 pytest plugins**
 (seleniumbase, pytest-html, xdist, metadata, rerunfailures, ordering…). The
 test itself executes in **0,01 s**, so most of the figure above is the

@@ -1485,6 +1485,8 @@ def _mutants_in(source: str, limit: int, constants: bool = False) -> List[Mutati
 
 _COMPOUND = (ast.If, ast.While, ast.For, ast.AsyncFor, ast.With, ast.AsyncWith, ast.Try,
              ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+#: Compound as well, and with no mutation of their own on every Python here.
+_MORE_COMPOUND = tuple(getattr(ast, name) for name in ("TryStar", "Match") if hasattr(ast, name))
 #: Statements that carry no behaviour of their own to break.
 _INERT = (ast.Pass, ast.Import, ast.ImportFrom, ast.Global, ast.Nonlocal)
 
@@ -1522,8 +1524,8 @@ def _statement_sites(source: str, edited: set, operator_rows: set,
     Outside a census the same sites break the lines no operator reaches: on
     3.0.3 ``return a`` -> ``return b`` merged beside a tested line, unmutated.
     ``skip`` leaves out the statements whose deletion no test should be asked
-    to notice -- a call on its own line, such as a log call, and an ``assert``;
-    their lines come back as uncovered. Columns are characters (``ast`` counts
+    to notice -- a call on its own line, such as a log call; their lines come
+    back as uncovered. Columns are characters (``ast`` counts
     UTF-8 bytes), so a line with an accent is broken where it should be.
     """
     try:
@@ -1596,6 +1598,500 @@ def _statement_sites(source: str, edited: set, operator_rows: set,
         else:
             sites.setdefault(mutation[0][0], []).append(mutation)
     return sites, sorted(set(uncovered))
+
+
+def _assert_sites(source: str, edited: set, in_tests: bool = False) -> List[Mutation]:
+    """Each changed ``assert``, worked out and not checked; it survives where no claim makes it fail."""
+    # Not the question asked of other lines. An operator mutant turns the check
+    # around and stops the tested input, which says the ``assert`` runs and not
+    # that a claim ever saw it stop anything. The expression stays: with it gone,
+    # ``assert (n := size(x))`` would be noticed for the ``n`` read below it.
+    # ``in_tests`` gives those of the ``test_`` functions instead: a test's own
+    # check is there to pass, and no test is asked to make it fail.
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return []
+    lines = source.split("\n")
+    tests = {id(node) for function in ast.walk(tree)
+             if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)) and function.name.startswith("test")
+             for node in ast.walk(function)}
+    return sorted(((node.lineno, _char_col(lines, node.lineno, node.col_offset)),
+                   (node.end_lineno, _char_col(lines, node.end_lineno, node.end_col_offset)),
+                   f"({ast.get_source_segment(source, node.test)})")
+                  for node in ast.walk(tree)
+                  if isinstance(node, ast.Assert) and edited & set(range(node.lineno, node.end_lineno + 1))
+                  and (not in_tests or id(node) in tests))
+
+
+def _optimized_away(source: str, edited: set, tests_apart: bool = False) -> List[int]:
+    """First line of each changed statement ``python -O`` leaves out, or reads ``__debug__``."""
+    # A claim that sees an ``assert`` stop something shows it matters, and it
+    # stops nothing under ``-O``: there the code answers what it refused here.
+    # The two are what the language drops; the compiler says what goes with them.
+    # ``tests_apart`` leaves out the ``test_`` functions, whose checks pytest keeps.
+    def lines(level: int) -> set:
+        found, codes = set(), [compile(source, "<patch>", "exec", dont_inherit=True, optimize=level)]
+        while codes:
+            code = codes.pop()
+            found |= {row for _, _, row in code.co_lines() if row}
+            codes += [one for one in code.co_consts if isinstance(one, type(code))]
+        return found
+
+    try:
+        tree = ast.parse(source)
+        gone = lines(0) - lines(1)
+    except (SyntaxError, ValueError):
+        return []
+    skipped = {row for function in ast.walk(tree) if tests_apart
+               and isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)) and function.name.startswith("test")
+               for row in range(function.lineno, function.end_lineno + 1)}
+    rows = {row for row in gone & edited}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assert) or (isinstance(node, ast.Name) and node.id == "__debug__"):
+            span = set(range(node.lineno, node.end_lineno + 1))
+            if span & edited:
+                rows = (rows - span) | {node.lineno}
+    return sorted(rows - skipped)
+
+
+#: ``try``, and ``try`` with ``except*`` (Python 3.11).
+_TRIES = tuple(getattr(ast, name) for name in ("Try", "TryStar") if hasattr(ast, name))
+
+
+def _refuses(node: ast.AST, harmless: AbstractSet[int] = frozenset()) -> bool:
+    """Whether ``node`` holds an ``assert``, a ``raise`` or a call made for what it does."""
+    return any(isinstance(one, (ast.Assert, ast.Raise)) or (
+        isinstance(one, ast.Expr) and isinstance(one.value, (ast.Call, ast.Await)) and id(one) not in harmless)
+        for one in ast.walk(node))
+
+
+def _harmless(tree: ast.AST) -> AbstractSet[int]:
+    """The statements that only print: they stop nobody.
+
+    Filling a list is not one of them. ``errors.append("blocked")`` is how a
+    function that returns ``errors`` refuses, and nothing here tells it from a
+    list of results.
+    """
+    found = set()
+    own = any("print" in _binds(node) for node in ast.walk(tree))
+    for node in ast.walk(tree):
+        call = _bare_call(node)
+        if (not own and call and isinstance(call.func, ast.Name) and call.func.id == "print"
+                and not any(isinstance(one, (ast.Call, ast.Await, ast.Yield, ast.YieldFrom, ast.NamedExpr))
+                            for part in [*call.args, *call.keywords] for one in ast.walk(part))):
+            found.add(id(node))
+    return found
+
+
+def _older_checks(before: str, tree: ast.AST) -> set:
+    """The rows of each check the baseline already had, by its code and not by how its line reads.
+
+    ``check(user)  # still`` and ``check(user,)`` are lines the patch wrote and
+    the same check. So is one with other arguments, when the function calls it
+    no more often than it did, and the same call kept in a name, a list or a
+    ``lambda`` (``ok = check(user)``): what counts is the call.
+    """
+    try:
+        old = ast.parse(before)
+    except (SyntaxError, ValueError):
+        return set()
+
+    def checks(root: ast.AST, harmless: AbstractSet[int]) -> List[ast.stmt]:
+        return [node for node in ast.walk(root) if isinstance(node, ast.stmt) and _refuses(node, harmless)
+                and not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
+
+    def asks(node: ast.stmt) -> str:
+        """What a single statement calls or raises, or ``""``."""
+        value = node.value if isinstance(node, ast.Expr) else node.exc if isinstance(node, ast.Raise) else None
+        value = value.value if isinstance(value, ast.Await) else value
+        return "" if value is None else f"{type(node).__name__} {ast.unparse(value.func if isinstance(value, ast.Call) else value)}"
+
+    were, are = _harmless(old), _harmless(tree)
+    had = {ast.dump(node) for node in checks(old, were)}
+    found = [node for node in checks(tree, are) if ast.dump(node) in had]
+    for was, now in _same_functions(_functions(old), _functions(tree)).values():
+        times = Counter(map(asks, checks(was, were)))
+        mine = [(node, asks(node)) for node in checks(now, are)]
+        again = Counter(what for _, what in mine)
+        found += [node for node, what in mine if what and again[what] <= times[what]]
+        alone = [one for one in map(_bare_call, checks(was, were)) if one]
+        same, names = {ast.dump(one) for one in alone}, {ast.unparse(one.func) for one in alone}
+        often = [Counter(ast.unparse(one.func) for one in ast.walk(side) if isinstance(one, ast.Call)) for side in (was, now)]
+        # Still made on the way through the function, it was not put anywhere.
+        kept = [one for one in now.body if not hasattr(one, "body")]  # type: ignore[attr-defined]
+        stays = {ast.dump(call) for one in kept for call in _own_calls(one)}
+        for node in ast.walk(now):
+            for call in _own_calls(node) if isinstance(node, ast.stmt) and node is not now else ():
+                what = ast.unparse(call.func)
+                if ast.dump(call) in (same if node in kept else same - stays) or (what in names and often[1][what] <= often[0][what]):
+                    found.append(call if hasattr(node, "body") or hasattr(node, "cases") else node)
+    return {row for node in found for row in range(node.lineno, node.end_lineno + 1)}
+
+
+def _bare_call(node: ast.AST) -> Optional[ast.Call]:
+    """The call a statement is made of (``check(user)``, ``await check(user)``), or ``None``."""
+    value = node.value if isinstance(node, ast.Expr) else None
+    value = value.value if isinstance(value, ast.Await) else value
+    return value if isinstance(value, ast.Call) else None
+
+
+def _own_calls(node: ast.stmt) -> List[ast.Call]:
+    """The calls in a statement itself, and not in the statements under it."""
+    calls, left = [], [child for child in ast.iter_child_nodes(node)]
+    while left:
+        one = left.pop()
+        if isinstance(one, (ast.stmt, ast.excepthandler, ast.match_case)):
+            continue
+        calls += [one] if isinstance(one, ast.Call) else []
+        left += ast.iter_child_nodes(one)
+    return calls
+
+
+def _asks_older(node: ast.stmt, aged: AbstractSet[int]) -> bool:
+    """Whether a statement is, or asks in its first lines, a check the baseline had."""
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return False
+    body = getattr(node, "body", None) or [case.pattern for case in getattr(node, "cases", ())]
+    last = max(node.lineno, body[0].lineno - 1) if body else node.end_lineno
+    return set(range(node.lineno, last + 1)) <= aged
+
+
+def _holds_older(node: ast.AST, aged: AbstractSet[int]) -> bool:
+    """Whether a statement in ``node``, however deep, is one of those."""
+    return any(isinstance(one, ast.stmt) and _asks_older(one, aged) for one in ast.walk(node))
+
+
+def _binds(node: ast.AST) -> set:
+    """The names ``node`` itself gives a value to."""
+    if isinstance(node, ast.Name):
+        return set() if isinstance(node.ctx, ast.Load) else {node.id}
+    if isinstance(node, (ast.Import, ast.ImportFrom)):
+        return _imported(node.names)
+    return {name for name in (getattr(node, "arg", None) if isinstance(node, ast.arg) else None,
+                              getattr(node, "name", None), getattr(node, "rest", None)) if isinstance(name, str)}
+
+
+def _rebound_sites(source: str, edited: set, aged: AbstractSet[int] = frozenset()) -> List[Mutation]:
+    """Each value the patch gives to something an older check then reads, given to another name.
+
+    ``name, user = user, "root"`` above ``assert user == "root"``: the check
+    runs, and is asked about somebody else. Deleting the line was noticed for
+    ``name``; only what the check reads is taken back here.
+    """
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return []
+    lines, sites, harmless = source.split("\n"), [], _harmless(tree)
+    for function in ast.walk(tree):
+        if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Module)):
+            continue
+        inner = {id(one) for node in ast.walk(function) if node is not function
+                 and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)) for one in ast.walk(node)}
+        own = [node for node in ast.walk(function) if id(node) not in inner]
+        # What each older check reads; an ``if`` over one asks its condition.
+        checks = [(node, {ast.unparse(one) for one in ast.walk(node) if isinstance(one, (ast.Name, ast.Attribute, ast.Subscript))
+                                 and isinstance(one.ctx, ast.Load)})
+                  for node in own if isinstance(node, ast.stmt) and node is not function
+                  and (_refuses(node, harmless) or _holds_older(node, aged))
+                  and not set(range(node.lineno, node.end_lineno + 1)) & (edited - aged)]
+        whole = {id(node.target): node for node in own if isinstance(node, ast.AugAssign)}
+        # Written below the check, a loop brings it up for the next turn.
+        turns = [{id(one) for one in ast.walk(node)} for node in own if isinstance(node, (ast.For, ast.AsyncFor, ast.While))]
+        for node in own:
+            if (isinstance(node, (ast.Name, ast.Attribute, ast.Subscript)) and isinstance(node.ctx, ast.Store) and node.lineno in edited
+                    and any(ast.unparse(node) in read and ((check.lineno, check.col_offset) > (node.lineno, node.col_offset) or any(
+                        id(node) in turn and id(check) in turn for turn in turns)) for check, read in checks)):
+                # ``user += "x"`` under another name would stop on the name.
+                spot = whole.get(id(node), node)
+                sites.append(((spot.lineno, _char_col(lines, spot.lineno, spot.col_offset)),
+                              (spot.end_lineno, _char_col(lines, spot.end_lineno, spot.end_col_offset)),
+                              "pass" if spot is not node else "_not_for_the_check"))
+            # ``roles.add("admin")`` above ``if "admin" not in roles:`` gives it no other name.
+            call = node.value if isinstance(node, ast.Expr) else None
+            if (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and node.lineno in edited - aged
+                    and any(ast.unparse(call.func.value) in read and check.lineno > node.end_lineno for check, read in checks)):
+                sites.append(((node.lineno, _char_col(lines, node.lineno, node.col_offset)),
+                              (node.end_lineno, _char_col(lines, node.end_lineno, node.end_col_offset)), "pass"))
+    # The whole function written again below, without its check: the old one is
+    # still in the file, and the name now means the new one.
+    kinds = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    for holder in ast.walk(tree):
+        body = getattr(holder, "body", None)
+        for at, node in enumerate(body if isinstance(body, list) else ()):
+            if (isinstance(node, kinds) and node.lineno in edited
+                    and any(isinstance(one, kinds) and one.name == node.name and one.lineno not in edited and _refuses(one)
+                            for one in body[:at])):
+                found = re.compile(r"(?:def|class)\s+(" + re.escape(node.name) + r")\b").search(lines[node.lineno - 1], 0)
+                if found:
+                    sites.append(((node.lineno, found.start(1)), (node.lineno, found.end(1)), "_not_for_the_check"))
+    return sorted(set(sites))
+
+
+def _leaving_sites(source: str, edited: set, any_code: bool = False,
+                   aged: AbstractSet[int] = frozenset()) -> List[Mutation]:
+    """``pass`` for each changed ``return``/``raise``/``break``/``continue`` that leaves before an older check.
+
+    ``return key`` written above ``assert user == "root"`` deletes nothing and
+    changes nothing the check says: it stays in the file and no longer runs
+    (4.2.1). ``pass`` and not an empty line, so that the code goes on to it;
+    a syntax error would say nothing of the claims.
+    """
+    # Only over something that can refuse: an ``assert``, a ``raise``, or a call
+    # made for what it does (``check(user)``). A shortcut over a computation
+    # (``if not items: return []``) gives what the code below it gives, and no
+    # claim can tell them apart. ``any_code`` drops that condition, to measure it.
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return []
+    lines, sites, harmless = source.split("\n"), [], _harmless(tree)
+
+    def visit(block: List[ast.stmt], after: List[ast.stmt]) -> None:
+        for at, node in enumerate(block):
+            below = block[at + 1:] + after
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                visit(node.body, [])
+                continue
+            if isinstance(node, (ast.Return, ast.Raise, ast.Break, ast.Continue)):
+                span = set(range(node.lineno, node.end_lineno + 1))
+                old = [one for one in below if not set(range(one.lineno, one.end_lineno + 1)) & span
+                       and not set(range(one.lineno, one.end_lineno + 1)) <= edited - aged]
+                if span & edited and old and (any_code or any(_refuses(one, harmless) or _holds_older(one, aged) for one in old)):
+                    sites.append(((node.lineno, _char_col(lines, node.lineno, node.col_offset)),
+                                  (node.end_lineno, _char_col(lines, node.end_lineno, node.end_col_offset)), "pass"))
+            if isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
+                below = node.body + below  # the next turns are left out as well
+            for name in ("body", "orelse", "finalbody"):
+                # Leaving a ``finally`` drops what the ``try`` over it refused.
+                over = [*getattr(node, "body", []), *getattr(node, "orelse", [])] if name == "finalbody" else []
+                visit(getattr(node, name, None) or [], over + below)
+            for part in [*getattr(node, "handlers", ()), *getattr(node, "cases", ())]:
+                visit(part.body, below)
+
+    visit(tree.body, [])
+    return sorted(set(sites))
+
+
+def _around_sites(before: str, source: str, edited: set) -> List[Mutation]:
+    """Each older check the patch put inside something that may skip it, made to run every time.
+
+    ``if user != "zz9":`` over ``check(user)``: a claim that sees anybody else
+    refused kills the condition turned around, and nobody asked about zz9
+    (4.2.1). A condition is made to go through the check; before a loop, a
+    ``match``, a ``try`` or a function inside the function, the check runs once
+    by itself. Indented, it is still the older one.
+    """
+    try:
+        tree, had = ast.parse(source), Counter(line.strip() for line in before.split("\n"))
+    except (SyntaxError, ValueError):
+        return []
+    lines, sites, harmless, aged = source.split("\n"), [], _harmless(tree), _older_checks(before, tree)
+    now = Counter(line.strip() for line in lines)
+    functions = (ast.FunctionDef, ast.AsyncFunctionDef)
+    inner = {id(one) for node in ast.walk(tree) if isinstance(node, functions)
+             for one in ast.walk(node) if one is not node}
+
+    def with_its_names(node: ast.AST, block: Sequence[ast.stmt], held: ast.stmt) -> List[ast.stmt]:
+        """``held`` and what the block sets for it first; empty when only the construct gives it a name."""
+        within = {id(one) for one in ast.walk(node)}
+        inside = {name for one in ast.walk(node) for name in _binds(one)}
+        # In the same function: a ``who`` of another one gives this one nothing.
+        around = [one for one in ast.walk(tree) if isinstance(one, functions) and one is not node
+                  and one.lineno <= node.lineno and node.end_lineno <= one.end_lineno]  # type: ignore[operator]
+        home = max(around, key=lambda one: one.lineno) if around else tree
+        inside -= {name for one in ast.walk(home) if id(one) not in within for name in _binds(one)}
+        parts, need = [held], {one.id for one in ast.walk(held) if isinstance(one, ast.Name)} & inside
+        for one in reversed(block[:list(block).index(held)]):
+            gives = {name for part in ast.walk(one) for name in _binds(part)}
+            if gives & need:
+                parts.insert(0, one)
+                need = (need - gives) | {part.id for part in ast.walk(one) if isinstance(part, ast.Name)} & inside - gives
+        return [] if need - {name for one in ast.walk(held) for name in _binds(one)} else parts
+
+    def is_older(one: ast.AST) -> bool:
+        return isinstance(one, ast.stmt) and (_asks_older(one, aged) or _refuses(one, harmless) and all(
+            row in aged or had[lines[row - 1].strip()] for row in range(one.lineno, one.end_lineno + 1)))
+
+    def older(block: Sequence[ast.stmt]) -> Optional[ast.stmt]:
+        """The first statement of ``block`` that holds an older check, however deep."""
+        return next((top for top in block if any(map(is_older, ast.walk(top)))), None)
+
+    def asked(block: Sequence[ast.stmt]) -> set:
+        """What the older checks in ``block`` are: the calls they make, or the whole statement."""
+        return {ast.dump(part) for top in block for one in ast.walk(top) if is_older(one)
+                for part in (_own_calls(one) or ([] if hasattr(one, "body") or hasattr(one, "cases") else [one]))}  # type: ignore[arg-type]
+
+    for node in ast.walk(tree):
+        blocks: List[List[ast.stmt]] = []
+        if isinstance(node, (ast.For, ast.AsyncFor, ast.While)) or (isinstance(node, functions) and id(node) in inner):
+            blocks = [node.body]
+        elif isinstance(node, ast.Match):
+            blocks = [case.body for case in node.cases]
+        elif isinstance(node, _TRIES) and any(not isinstance(one.body[-1], ast.Raise) for one in node.handlers):
+            blocks = [node.body]
+        elif not isinstance(node, ast.If):
+            continue
+        head = lines[node.lineno - 1].strip()
+        if node.lineno not in edited or now[head] <= had[head]:
+            continue  # as old as the check: only moved, or indented
+        if isinstance(node, ast.If):
+            # ``check(user)`` on one side and ``log(user)`` on the other are two
+            # checks: each side is made to run for what only it asks.
+            inside, outside = asked(node.body), asked(node.orelse)
+            sites += [_forced(lines, node.test, answer)
+                      for answer, asks in ((True, inside - outside), (False, outside - inside)) if asks]
+            continue
+        for block, held in [(block, older(block)) for block in blocks]:
+            parts = with_its_names(node, block, held) if held is not None else []
+            if not parts:
+                continue  # a loop's own variable: its header put back asks instead
+            column = len(lines[node.lineno - 1]) - len(lines[node.lineno - 1].lstrip())
+            deeper = len(lines[parts[0].lineno - 1]) - len(lines[parts[0].lineno - 1].lstrip()) - column
+            text = [line[deeper:] if not line[:deeper].strip() else line
+                    for part in parts for line in lines[part.lineno - 1:part.end_lineno]]
+            top = min([node.lineno, *(one.lineno for one in getattr(node, "decorator_list", []))])
+            site = ((top, 0), (top, 0), "\n".join(text) + "\n")
+            try:
+                compile("\n".join(_apply(lines, *site)), "<check>", "exec", dont_inherit=True)
+            except (SyntaxError, ValueError):
+                continue
+            sites.append(site)
+    return sorted(set(sites))
+
+
+def _forced(lines: Sequence[str], test: ast.expr, answer: bool) -> Mutation:
+    """The condition ``test``, asked as before and then taken for ``answer``.
+
+    Asked, because ``(m := user.lower())`` gives a name the body reads; with
+    room around it, because ``if(a)!=b:`` begins at the parenthesis.
+    """
+    start = (test.lineno, _char_col(lines, test.lineno, test.col_offset))
+    end = (test.end_lineno, _char_col(lines, test.end_lineno, test.end_col_offset))
+    block = list(lines[start[0] - 1:end[0]])
+    block[-1] = block[-1][:end[1]]
+    block[0] = block[0][start[1]:]
+    text = "\n".join(block)
+    return (start, end, f" (({text}) or True) " if answer else f" (({text}) and False) ")
+
+
+def _passed_by_sites(before: str, source: str, edited: set) -> List[Mutation]:
+    """``True`` for the condition of each ``if`` the patch wrote with no ``else``; it survives where no claim passes it by.
+
+    Line coverage sees who goes in. ``if user != "zz9":`` over the older code
+    has every line run, a claim that sees somebody refused kills the condition
+    turned around, and that zz9 is no longer asked shows nowhere (4.2.1). One
+    question for whatever is under the ``if``: a check, a ``return False``, a
+    ``lambda`` made above it. Of 75 pull requests to sympy it held none that
+    was not held already.
+    """
+    try:
+        old, tree = ast.parse(before), ast.parse(source)
+    except (SyntaxError, ValueError):
+        return []
+
+    def conditions(root: ast.AST) -> Dict[int, Tuple[str, str, ast.If]]:
+        """Each such ``if``, with the innermost function it is in."""
+        found = {id(node): ("", ast.unparse(node.test), node) for node in ast.walk(root) if isinstance(node, ast.If)}
+        for name, function in _functions(root):  # an inner one after the one around it
+            found.update({id(node): (name, ast.unparse(node.test), node)
+                          for node in ast.walk(function) if isinstance(node, ast.If)})
+        return found
+
+    there = {name for name, _ in _functions(old)} | {""}
+    were, are = conditions(old).values(), conditions(tree).values()
+    here, anywhere = Counter((name, test) for name, test, _ in were), Counter(test for _, test, _ in were)
+    now, all_now = Counter((name, test) for name, test, _ in are), Counter(test for _, test, _ in are)
+    lines, sites = source.split("\n"), []
+    for name, test, node in are:
+        # Only moved, or indented: as old as it was. In a function the patch
+        # added, one taken from elsewhere in the file counts as moved.
+        moved = now[name, test] <= here[name, test] if name in there else all_now[test] <= anywhere[test]
+        # ``else: pass`` is no ``else``.
+        idle = all(isinstance(one, ast.Pass) or isinstance(one, ast.Expr) and isinstance(one.value, ast.Constant)
+                   for one in node.orelse)
+        if idle and not moved and set(range(node.lineno, node.test.end_lineno + 1)) & edited:
+            sites.append(_forced(lines, node.test, True))
+    return sorted(set(sites))
+
+
+def _new_value_sites(before: str, source: str, edited: set) -> List[Mutation]:
+    """Each string or number the patch wrote into a decision, made another; it survives where no claim uses it.
+
+    ``user not in ("guest", "zz9")`` with a claim that lets the guest in passes
+    both sides of the ``if``, and nobody asks who the other one is. Only a value
+    the file did not have, in a condition, a comparison, a pattern or what is
+    returned. Of 75 pull requests to sympy seven write one, and it held none
+    that was not held already; a title or a limit tested only far from it is
+    held too. A value given a name first, or read from elsewhere, is not seen.
+    """
+    try:
+        old, tree = ast.parse(before), ast.parse(source)
+    except (SyntaxError, ValueError):
+        return []
+    had = {(type(node.value), node.value) for node in ast.walk(old) if isinstance(node, ast.Constant)}
+    # A piece of an f-string has no place of its own before 3.12.
+    pieces = {id(one) for node in ast.walk(tree) if isinstance(node, ast.JoinedStr) for one in ast.walk(node)}
+    asked: List[Optional[ast.AST]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.If, ast.While, ast.IfExp)):
+            asked.append(node.test)
+        elif isinstance(node, ast.comprehension):
+            asked.extend(node.ifs)
+        elif isinstance(node, (ast.Compare, ast.match_case, ast.Return)):
+            asked.append(node.pattern if isinstance(node, ast.match_case) else node.value if isinstance(node, ast.Return) else node)
+    lines, sites = source.split("\n"), set()
+    # ``f"zz9"`` holds nothing to fill in: it is the text itself.
+    for whole in {id(one): one for part in asked if part is not None for one in ast.walk(part)
+                  if isinstance(one, ast.JoinedStr) and all(isinstance(piece, ast.Constant) for piece in one.values)}.values():
+        value = "".join(str(piece.value) for piece in whole.values)  # type: ignore[attr-defined]
+        if value and (str, value) not in had and whole.lineno in edited and whole.end_lineno == whole.lineno:
+            sites.add(((whole.lineno, _char_col(lines, whole.lineno, whole.col_offset)),
+                       (whole.lineno, _char_col(lines, whole.lineno, whole.end_col_offset)), repr(value + "_zz")))
+    for node in {id(one): one for part in asked if part is not None for one in ast.walk(part)}.values():
+        if (not isinstance(node, ast.Constant) or id(node) in pieces or node.lineno not in edited
+                or node.end_lineno != node.lineno or (type(node.value), node.value) in had):
+            continue
+        if isinstance(node.value, str) and node.value:
+            other = repr(node.value + "_zz")
+        elif isinstance(node.value, bytes) and node.value:
+            other = repr(node.value + b"_zz")
+        elif isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+            # ``inf`` is no number to Python's eyes, and would fail for its name.
+            other = repr(node.value * 3 + 17 if node.value < 1e300 else 0)
+        else:
+            continue
+        sites.add(((node.lineno, _char_col(lines, node.lineno, node.col_offset)),
+                   (node.lineno, _char_col(lines, node.lineno, node.end_col_offset)), other))
+    return sorted(sites)
+
+
+def _reach_sites(source: str, edited: set, operator_rows: set, skip: Tuple[type, ...]) -> List[Mutation]:
+    """A site that stops the program at each changed statement ``skip`` leaves whole; it survives where no claim comes.
+
+    Deleting ``log.info(...)`` is nothing a test must notice. That no claim ever
+    came to ``ADMINS.add(user)`` is another matter: nothing else says so.
+    """
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return []
+    lines, sites = source.split("\n"), []
+    for function in ast.walk(tree):
+        if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue  # at the top of a file it runs on import
+        for node in ast.walk(function):
+            if (not isinstance(node, skip) or not isinstance(node, ast.stmt)
+                    or isinstance(getattr(node, "value", None), (ast.Constant, ast.Yield, ast.YieldFrom))):
+                continue
+            rows = set(range(node.lineno, (node.end_lineno or node.lineno) + 1))
+            if rows & edited and not rows & operator_rows:
+                # Not an ``Exception``, which code around it may well catch.
+                sites.append(((node.lineno, _char_col(lines, node.lineno, node.col_offset)),
+                              (node.end_lineno, _char_col(lines, node.end_lineno, node.end_col_offset)),
+                              "raise BaseException"))
+    return sorted(set(sites))
 
 
 def _exports(source: str) -> Tuple[Optional[ast.Assign], List[str]]:
@@ -1689,16 +2185,81 @@ def _new_name_sites(source: str, before: str, row: int) -> List[Mutation]:
     return [(*where(node), "pass"), (*where(node.value), "None")]
 
 
-def _unborn_rows(entries: Iterable[Mapping[str, Any]]) -> List[Tuple[str, int]]:
-    """``(file, line)`` of each line whose every mutant was stillborn."""
+def _value_gone_sites(source: str, row: int) -> List[Mutation]:
+    """``None`` for the value each assignment on ``row`` gives, its names kept."""
+    # Deleted, ``name = who()`` stops at the next line that reads ``name``, and
+    # that NameError failed a claim that never looked at the value.
+    lines, sites = source.split("\n"), []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, (ast.Assign, ast.AnnAssign)) or node.lineno != row or node.value is None:
+            continue
+        if isinstance(node.value, ast.Constant) and node.value.value is None:
+            continue
+        gone = "None"
+        for target in node.targets if isinstance(node, ast.Assign) else ():
+            if isinstance(target, (ast.Tuple, ast.List)):
+                if any(not isinstance(one, (ast.Name, ast.Attribute, ast.Subscript)) for one in target.elts):
+                    break
+                gone = "(" + "None, " * len(target.elts) + ")"
+        else:
+            sites.append(((node.value.lineno, _char_col(lines, node.value.lineno, node.value.col_offset)),
+                          (node.value.end_lineno, _char_col(lines, node.value.end_lineno, node.value.end_col_offset)),
+                          gone))
+    return sorted(sites)
+
+
+def _asks_one(m: Mapping[str, Any]) -> str:
+    """Which one question of its own this mutant asks, or ``""``.
+
+    A claim that answers it has said nothing of the rest of the line: counted
+    for the line, its kill let a ``>`` nobody checked through (4.3.0).
+    """
+    return next((name for name in ("passes_by", "new_value", "check_asked_another", "leaves_before_check",
+                                   "discards_error") if m.get(name)), "")
+
+
+def _group(m: Mapping[str, Any]) -> str:
+    """Which mutants of its line this one is judged with; ``""`` for those that ask about the line."""
     # A removal put back is judged on its own: the lines written beside it
-    # do not speak for it.
-    by_row: Dict[Tuple[str, int, bool], List[object]] = {}
+    # do not speak for it. Nor does a mutant that asks one thing, either way.
+    alone = "removal" if m.get("kind") == "removal" else _asks_one(m)
+    # ``'guest'`` answered says nothing of ``'zz9'`` beside it, nor of a second ``'guest'``.
+    return f"{alone} {m.get('column')}" if alone == "new_value" else alone
+
+
+def _unborn_groups(entries: Iterable[Mapping[str, Any]]) -> set:
+    """``(file, line, group)`` of each :func:`_group` whose every mutant was stillborn."""
+    planned: Dict[Tuple[str, int, str], List[object]] = {}
+    beside: Dict[Tuple[str, int, str], List[object]] = {}
     for m in entries:
-        if m.get("result") != "no-op":
-            by_row.setdefault((m["file"], m["line"], m.get("kind") == "removal"), []).append(m.get("result"))
-    return sorted({(rel, line) for (rel, line, _), results in by_row.items()
-                   if all(r == "stillborn" for r in results)})
+        if m.get("result") != "no-op" and not m.get("only_said"):
+            # Alone in what it asks, a run the gate itself could not make leaves it unasked.
+            lost = m.get("result") == "harness-error" and _asks_one(m)
+            (beside if m.get("beside") else planned).setdefault((m["file"], m["line"], _group(m)), []).append(
+                "stillborn" if lost else m.get("result"))
+    # What is asked beside the plan answers only for a line the plan had nothing for.
+    return {key for key, results in {**beside, **planned}.items() if all(one == "stillborn" for one in results)}
+
+
+def _unborn_rows(entries: Iterable[Mapping[str, Any]]) -> List[Tuple[str, int]]:
+    """``(file, line)`` of each line with something on it that no run ever judged."""
+    return sorted({(rel, line) for rel, line, _ in _unborn_groups(entries)})
+
+
+def _silent_rows(entries: Iterable[Mapping[str, Any]]) -> set:
+    """``(file, line)`` of each line that was broken, and never with a claim failing for the new code."""
+    # Asked of the line and not of the syntax around it: the ``return True`` of
+    # ``if user == "zz9":`` can stand under an ``else``, a ``for``, a ``case`` or
+    # an ``except`` just as well, and a list of those would miss the next one.
+    # What is asked beside the plan does not answer for the line. Neither does
+    # what the line had before, put back by any of them: it dies for what the
+    # patch fixed, and says nothing of the limit the patch wrote.
+    by_row: Dict[Tuple[str, int], set] = {}
+    for m in entries:
+        if (m.get("kind") != "removal" and not m.get("only_said") and not _asks_one(m)
+                and not (m.get("result") == "killed" and (m.get("beside") or m.get("undoes_change")))):
+            by_row.setdefault((m["file"], m["line"]), set()).add(m.get("result"))
+    return {row for row, results in by_row.items() if "survived" in results and "killed" not in results}
 
 
 #: What a removed statement may be without a test being asked to notice it:
@@ -1798,6 +2359,29 @@ def _one_per_line(source: str) -> str:
         return result if ast.dump(ast.parse(result)) == ast.dump(tree) else source
     except (SyntaxError, ValueError):
         return source
+
+
+def _put_back(source: str, apart: List[str], row: int, line: str) -> Tuple[int, int, List[str]]:
+    """``source`` with ``line`` in place of ``apart[row]``: its row there, the row of ``line`` after, the lines.
+
+    ``apart`` is :func:`_one_per_line` of ``source``. Only the line it is on is
+    written apart: edited in ``apart``, the first ``if x: return`` of the file
+    changed too, and what is known of a line was asked of that one (4.3.0).
+    """
+    def bare(rows: List[str]) -> str:
+        return re.sub(r"[\s;]", "", "".join(rows))
+
+    lines, at = source.split("\n"), 0
+    for number, text in enumerate(lines):
+        end = at + 1
+        while end < len(apart) and len(bare(apart[at:end])) < len(bare([text])):
+            end += 1
+        if bare(apart[at:end]) != bare([text]):
+            break
+        if at <= row < end:
+            return number, number + row - at, [*lines[:number], *apart[at:row], line, *apart[row + 1:end], *lines[number + 1:]]
+        at = end
+    return row, row, apart[:row] + [line] + apart[row + 1:]
 
 
 def _functions(tree: Optional[ast.AST], kinds: Tuple[type, ...] = (ast.FunctionDef, ast.AsyncFunctionDef)
@@ -1958,7 +2542,9 @@ def _called_instead(removed: List[str], function: ast.AST, was: ast.AST, new: Li
 
 
 def _removal_sites(before: str, source: str, witness: Optional[str] = None,
-                   gone: Iterable[str] = ()) -> List[Tuple[Mutation, str, Optional[str]]]:
+                   gone: Iterable[str] = (),
+                   traded: Optional[List[Tuple[str, List[str], int]]] = None,
+                   ) -> List[Tuple[Mutation, str, Optional[str]]]:
     # ``(mutation, label, check)`` putting back each block of code the patch removed.
     #
     # A line the patch wrote gets a mutant; a line it removed got nothing, so a
@@ -1972,6 +2558,9 @@ def _removal_sites(before: str, source: str, witness: Optional[str] = None,
     # ``check`` says when a claim's failure counts (4.1.1): an index, when the
     # witness must have seen the block run; ``"never"``, when the block reads a
     # name the patch took away; ``None``, when any failure does.
+    #
+    # ``traded`` collects the lines changed in place, for :func:`_line_sites`:
+    # the old line, the new source and the row it goes back to.
     old_text_lines, written_source = _one_per_line(before), _one_per_line(source)
     old, new = old_text_lines.split("\n"), written_source.split("\n")
     try:
@@ -2048,6 +2637,8 @@ def _removal_sites(before: str, source: str, witness: Optional[str] = None,
                     if a[i][0] == b[k][0] and difflib.SequenceMatcher(
                             None, a[i][1].strip(), b[k][1].strip()).ratio() >= _SAME_LINE:
                         paired[i], j = k, k + 1
+                        if traded is not None and not a[i][0][0] and a[i][1].strip() != b[k][1].strip():
+                            traded.append((a[i][1].strip(), new, new_rows[k]))
                         break
             unpaired_new = [k for k in range(j1, j2) if k not in paired.values()]
             if unpaired_new:
@@ -2182,7 +2773,8 @@ def _branch_sites(source: str, edited: set) -> Dict[int, List[Mutation]]:
     expression is replaced by each of its arms, an ``and``/``or`` loses its
     last operand, and a one-line ``if`` or ``case`` is switched off. Each
     survives exactly when no claim takes that branch. An ``if`` whose body has
-    a line of its own needs none: coverage already sees the body. Inner
+    a line of its own needs none: coverage already sees the body, and who does
+    not go in is asked in :func:`_passed_by_sites`. Inner
     constructs come first on their line -- in ``x == 0 and 999 or x + 1`` it
     is the inner ``and`` that hides the 999 -- and a site whose mutant would
     not parse is dropped.
@@ -2567,6 +3159,319 @@ def _value_sites(before: str, source: str, rows: Iterable[int]) -> List[Mutation
     return list(dict.fromkeys(sites))
 
 
+def _words(line: str) -> Optional[List[str]]:
+    """The code of one line, or ``None``. A string counts only where it is compared."""
+    try:
+        tokens = [t for t in tokenize.generate_tokens(io.StringIO(line).readline)]
+    except (tokenize.TokenError, SyntaxError):
+        tokens = None
+    if tokens is None:
+        return None
+    words = [t for t in tokens if t.string.strip() and t.type != tokenize.COMMENT]
+    held = {t.string for t in words}
+    compared = bool(held & {"==", "!="}) or ("in" in held and "for" not in held)
+    texts = {tokenize.STRING, getattr(tokenize, "FSTRING_MIDDLE", tokenize.STRING)}
+    return [t.string if compared or t.type not in texts else "text" for t in words]
+
+
+def _bare(line: str) -> str:
+    """``line`` without its annotations: they change nothing a test sees."""
+    try:
+        tree = ast.parse(line + (" pass" if line.endswith(":") else ""))
+    except (SyntaxError, ValueError):
+        return line
+    for node in ast.walk(tree):
+        if isinstance(node, ast.arg):
+            node.annotation = None
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            node.returns = None
+    node = tree.body[0] if tree.body else None
+    if isinstance(node, ast.AnnAssign) and node.value is not None:
+        tree.body[0] = ast.Assign(targets=[node.target], value=node.value, lineno=1, col_offset=0)
+    return ast.unparse(tree)
+
+
+def _reading(line: str, names: Mapping[str, str]) -> str:
+    """``line`` with each name it reads called what ``names`` says."""
+    words = []
+    try:
+        for word in tokenize.generate_tokens(io.StringIO(line).readline):
+            words.append(word)
+    except (tokenize.TokenError, SyntaxError):
+        pass  # the first line of a longer one: what was read so far counts
+    out, at, depth = "", 0, 0
+    for n, word in enumerate(words):
+        depth += (word.string in ("(", "[", "{")) - (word.string in (")", "]", "}"))
+        after = words[n + 1].string if n + 1 < len(words) else ""
+        if (word.type == tokenize.NAME and word.string in names and (not n or words[n - 1].string != ".")
+                and not (depth and after == "=")):  # ``f(user=user)``: the first is the callee's
+            out += line[at:word.start[1]] + names[word.string]
+            at = word.end[1]
+    return out + line[at:]
+
+
+def _bound_by(node: ast.stmt) -> set:
+    """The names a top-level statement gives the file."""
+    if isinstance(node, (ast.Import, ast.ImportFrom)):
+        return _imported(node.names)
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return {node.name}
+    return {one.id for one in ast.walk(node) if isinstance(one, ast.Name) and isinstance(one.ctx, ast.Store)}
+
+
+def _what_it_used(before: str, missing: set, there: set) -> Optional[List[str]]:
+    """The baseline's top-level statements that gave ``missing`` its names, or ``None`` if one is not there."""
+    try:
+        body = ast.parse(before).body
+    except (SyntaxError, ValueError):
+        return None
+    wanted, found = set(missing), {}
+    while wanted:
+        name = wanted.pop()
+        giving = [n for n, node in enumerate(body) if name in _bound_by(node)
+                  and not (isinstance(node, ast.ImportFrom) and node.module == "__future__")]
+        if not giving:
+            return None
+        for n in giving:
+            if n not in found:
+                found[n] = _bound_by(body[n])
+                reads = {one.id for one in ast.walk(body[n]) if isinstance(one, ast.Name) and isinstance(one.ctx, ast.Load)}
+                own = {one.id for one in ast.walk(body[n]) if isinstance(one, ast.Name)} - reads
+                own |= {one.arg for one in ast.walk(body[n]) if isinstance(one, ast.arg)}
+                wanted |= reads - own - there - set().union(*found.values())
+    return [line for n in sorted(found) for line in ast.unparse(body[n]).split("\n")]
+
+
+def _names_of(function: ast.AST) -> List[str]:
+    """What a function calls its parameters and its own variables, in the order they come."""
+    args = [(-1, n, one.arg) for n, one in enumerate(
+        one for one in ast.walk(function.args) if isinstance(one, ast.arg))]  # type: ignore[attr-defined]
+    held = [(one.lineno, one.col_offset, one.id) for one in ast.walk(function)
+            if isinstance(one, ast.Name) and isinstance(one.ctx, ast.Store)]
+    return list(dict.fromkeys(name for _, _, name in [*args, *sorted(held)]))
+
+
+def _renamed(before: str, tree: ast.AST, row: int) -> Optional[Dict[str, str]]:
+    """The new name of each one the function around ``row`` renamed; ``None`` if they do not pair up."""
+    # ``def allowed(user): return user == "root"`` made ``def allowed(u): return
+    # True``: the old line reads a name that is gone only because it was renamed.
+    try:
+        olds = _functions(ast.parse(before))
+    except (SyntaxError, ValueError):
+        return None
+    around = [(was, now) for was, now in _same_functions(olds, _functions(tree)).values()
+              if now.lineno <= row <= now.end_lineno]  # type: ignore[attr-defined]
+    if not around:
+        return None
+    was, now = max(around, key=lambda pair: pair[1].lineno)  # type: ignore[attr-defined]
+    mine, theirs = _names_of(was), _names_of(now)
+    gone = [name for name in mine if name not in theirs]
+    came = [name for name in theirs if name not in mine]
+    return dict(zip(gone, came)) if len(gone) <= len(came) else None
+
+
+def _line_sites(source: str, traded: Iterable[Tuple[str, List[str], int]],
+                before: str = "", rows: Optional[Dict[Mutation, int]] = None) -> List[Tuple[Mutation, str, str]]:
+    """Each line the patch changed in place, the whole old line back; with the old and the new one.
+
+    ``rows`` collects the 1-based row of the line itself: what comes back with
+    it may start the site further up.
+
+    ``return user == "root"`` made ``return True`` and ``if n is None:`` made
+    ``if not n:`` trade one expression for another: no operator, number or
+    string alone gives the old line back. Left out: a line that differs only in
+    its words for people, its annotations or its layout, an import (see
+    :func:`_import_sites`), and an old line that no longer parses there or reads
+    a name neither the file nor ``before`` has. An import, a function or a
+    constant the patch took away with the line comes back with it, and a
+    parameter or a variable the patch renamed is read by its new name.
+    """
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return []
+    there = set(dir(builtins))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            there.add(node.id)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            there |= _imported(node.names)
+        else:
+            there |= {name for name in (getattr(node, "arg", None), getattr(node, "name", None)) if name}
+    sites: List[Tuple[Mutation, str, str]] = []
+    for was, new, row in traded:
+        now = new[row].strip()
+        if re.match(r"(from|import)\b", was) or re.match(r"(from|import)\b", now):
+            continue
+        if _words(was) == _words(now) is not None or _bare(was) == _bare(now):
+            continue
+        indent = new[row][:len(new[row]) - len(new[row].lstrip())]
+        at, put, target = _put_back(source, new, row, indent + was)
+        if not _parses(target):
+            continue
+        back = [node for node in ast.walk(ast.parse("\n".join(target))) if getattr(node, "lineno", 0) == put + 1]
+        stored = {node.id for node in back if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load)}
+        stored |= {node.arg for node in back if isinstance(node, ast.arg)}
+        missing = {node.id for node in back if isinstance(node, ast.Name)} - stored - there
+        names = _renamed(before, tree, at + 1) if missing else None
+        if names and missing & set(names):
+            was = _reading(was, names)
+            if _bare(was) == _bare(now):
+                continue
+            target[put] = indent + was
+            missing -= set(names)
+        if missing:
+            used = _what_it_used(before, missing, there)
+            if used is None:
+                continue
+            top = max((min([node.lineno, *(one.lineno for one in getattr(node, "decorator_list", []))])
+                       for node in tree.body if node.lineno <= at + 1), default=1)
+            top = min(top, at + 1)
+            target = target[:top - 1] + used + target[top - 1:]
+            if not _parses(target):
+                continue
+        sites.append((_splice(source.split("\n"), target), was, now))
+        if rows is not None:
+            rows[sites[-1][0]] = at + 1
+    return sites
+
+
+def _decides(was: str, now: str) -> bool:
+    """Whether trading ``was`` for ``now`` changes what the line decides, or which function it asks.
+
+    A condition, a comparison, a flag, a handler's type, ``strict(user)`` made
+    ``lax(user)``, or what goes into a call or an index it keeps: ``check(sent)``
+    made ``check(sent.lower())``, ``invoices[owner]`` made ``invoices[user]``. Of
+    75 pull requests to sympy, 16 had some changed line whose old text no test
+    of theirs noticed; 9 had one of these.
+    """
+    heads = ("if ", "elif ", "while ", "except", "assert ")
+    if was.startswith(heads) or now.startswith(heads):
+        return True
+    sides = []
+    for line in (was, now):
+        for text in (line, line + " pass", line.rstrip(",")):
+            if _parses([text]):
+                nodes = list(ast.walk(ast.parse(text)))
+                break
+        else:
+            return True  # half of a longer expression: not known to decide nothing
+        sides.append((
+            Counter(ast.dump(node) for node in nodes
+                    if isinstance(node, (ast.Compare, ast.BoolOp, ast.IfExp))
+                    or isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not)
+                    or isinstance(node, ast.Constant) and isinstance(node.value, bool)),
+            Counter(getattr(node.func, "attr", getattr(node.func, "id", ""))
+                    for node in nodes if isinstance(node, ast.Call)),
+            _goes_in(nodes)))
+    (old, asked, gave), (new, asks, gives) = sides
+    return (old != new or (asked != asks and sum(asked.values()) == sum(asks.values()))
+            or any(what in gives and gave[what] != gives[what] for what in gave))
+
+
+def _goes_in(nodes: Iterable[ast.AST]) -> Dict[str, List[str]]:
+    """What each call and each index of a line is given."""
+    given: Dict[str, List[str]] = {}
+    for node in nodes:
+        if isinstance(node, ast.Call):
+            given.setdefault(ast.unparse(node.func) + "()", []).append(
+                " ".join(ast.dump(one) for one in [*node.args, *node.keywords]))
+        elif isinstance(node, ast.Subscript):
+            given.setdefault(ast.unparse(node.value) + "[]", []).append(ast.dump(node.slice))
+    return {what: sorted(some) for what, some in given.items()}
+
+
+def _is_suppress(node: ast.AST, names: AbstractSet[str] = frozenset({"suppress"})) -> bool:
+    return (isinstance(node, ast.Call) and bool(node.args)
+            and getattr(node.func, "attr", getattr(node.func, "id", "")) in names)
+
+
+def _discards(tree: ast.AST) -> List[ast.AST]:
+    """The handlers that drop the error: nothing recorded, handled or raised."""
+    quiet = (ast.Pass, ast.Continue, ast.Break)
+    names = {"suppress"}
+    for node in ast.walk(tree):  # ``from contextlib import suppress as quiet``, ``quiet = suppress``
+        if isinstance(node, ast.ImportFrom):
+            names |= {one.asname for one in node.names if one.name == "suppress" and one.asname}
+        elif isinstance(node, ast.Assign) and getattr(node.value, "attr", getattr(node.value, "id", "")) == "suppress":
+            names |= {one.id for one in node.targets if isinstance(one, ast.Name)}
+    # ``bus.suppress(rule)`` on a line of its own drops what it returns, and a
+    # context manager nobody enters discards nothing.
+    alone = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)}
+    return [node for node in ast.walk(tree) if _is_suppress(node, names) and id(node) not in alone
+            or isinstance(node, ast.ExceptHandler) and all(
+        isinstance(one, quiet) or isinstance(one, ast.Expr) and isinstance(one.value, ast.Constant)
+        or isinstance(one, ast.Return) and (one.value is None or ast.unparse(one.value) == "None")
+        for one in node.body)]
+
+
+def _discard_sites(before: str, source: str) -> List[Mutation]:
+    """Each error the patch started to discard, raised again.
+
+    ``except Exception: pass`` around a ``commit()`` turns a failure into a
+    success, and only on the day it fails. A claim that asks for the silence
+    kills the mutant; when none does, a person says whether it was meant.
+    """
+    try:
+        old, tree = ast.parse(before), ast.parse(source)
+    except (SyntaxError, ValueError):
+        return []
+    had = Counter(ast.dump(node) for node in _discards(old))
+    lines = source.split("\n")
+    sites: List[Mutation] = []
+    for node in _discards(tree):
+        text = ast.dump(node)
+        if had[text]:
+            had[text] -= 1
+            continue
+        held = node.args if isinstance(node, ast.Call) else node.body  # type: ignore[attr-defined]
+        first, last = held[0], held[-1]
+        sites.append(((first.lineno, _char_col(lines, first.lineno, first.col_offset)),
+                      (last.end_lineno, _char_col(lines, last.end_lineno, last.end_col_offset)),
+                      "" if isinstance(node, ast.Call) else "raise"))
+    return sites
+
+
+def answers_only_the_case(before: str, source: str, claims: Iterable[str]) -> List[str]:
+    """New code that writes down the answer to a value a claim asks for: ``row: value -> answer``.
+
+    ``if total == 200: return 180`` and ``{200: 180}.get(total, total)`` pass
+    the test a real discount passes. A named case can be the rule itself, so
+    this is said beside the verdict and never changes it.
+    """
+    try:
+        old, tree = ast.parse(before), ast.parse(source)
+        asked = [ast.dump(node) for text in claims for node in ast.walk(ast.parse(text))
+                 if isinstance(node, ast.Constant)]
+    except (SyntaxError, ValueError):
+        return []
+
+    def cases(root: ast.AST) -> Iterable[Tuple[int, ast.Constant, ast.Constant]]:
+        for node in ast.walk(root):
+            if (isinstance(node, ast.If) and isinstance(node.test, ast.Compare) and len(node.test.ops) == 1
+                    and isinstance(node.test.ops[0], ast.Eq) and isinstance(node.body[0], ast.Return)):
+                answer = node.body[0].value
+                for side in (node.test.left, node.test.comparators[0]):
+                    if isinstance(side, ast.Constant) and isinstance(answer, ast.Constant):
+                        yield node.lineno, side, answer
+            looked = (node.func.value if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                      and node.func.attr == "get" else node.value if isinstance(node, ast.Subscript) else None)
+            if isinstance(looked, ast.Dict):
+                for key, answer in zip(looked.keys, looked.values):
+                    if isinstance(key, ast.Constant) and isinstance(answer, ast.Constant):
+                        yield looked.lineno, key, answer
+
+    had = Counter((ast.dump(key), ast.dump(answer)) for _, key, answer in cases(old))
+    found = []
+    for row, key, answer in cases(tree):
+        pair = ast.dump(key), ast.dump(answer)
+        if had[pair]:
+            had[pair] -= 1
+        elif pair[0] in asked and pair[1] in asked:
+            found.append(f"{row}: {key.value!r} -> {answer.value!r}")
+    return found
+
+
 def _line_before(line: str, row: int, lost: Mapping[int, str]) -> str:
     """The ``lost`` baseline line that ``line`` replaced: the most alike, then the nearest (4.2.0)."""
     words = Counter(re.findall(r"\w+|[^\w\s]+", line))
@@ -2744,6 +3649,11 @@ def measure_mutation_score(
     pairing: Dict[str, Dict[str, object]] = {}
     edited_rows: Dict[str, set] = {}
     by_line: Dict[Tuple[str, int], List[Mutation]] = {}
+    #: What 4.3.0 asks besides, each with its file: in no sample, count or
+    #: census, though one that could not run leaves a census inexact. One may
+    #: hold a patch; none takes the place of a mutant of
+    #: ``by_line``, or answers for a line those could not judge.
+    beside: List[Tuple[str, Mutation]] = []
     uncovered_lines: List[str] = []
     #: Statement-level sites. They break the lines no operator reaches, and
     #: prove a census covers the change; they never count toward a sample --
@@ -2753,8 +3663,29 @@ def measure_mutation_score(
     coarse: set = set()
     #: Branch sites (:func:`_branch_sites`): real mutants, labelled apart.
     branchy: set = set()
+    #: Sites that send everybody into an ``if`` the patch wrote (:func:`_passed_by_sites`).
+    passed_by: set = set()
+    #: Sites that change a value the patch wrote into a decision (:func:`_new_value_sites`).
+    valued: set = set()
     #: Operator sites whose mutant undoes what the patch changed (4.2.0).
     undoing: set = set()
+    #: Sites that only ask whether any claim comes to a line (:func:`_reach_sites`).
+    reaching: set = set()
+    #: Sites that take out an ``assert`` (:func:`_assert_sites`).
+    locks: set = set()
+    #: Sites that do not leave before an older check (:func:`_leaving_sites`).
+    leaving: set = set()
+    #: Sites that give an older check back what it read (:func:`_rebound_sites`).
+    rebound: set = set()
+    #: Changed lines ``python -O`` leaves out (:func:`_optimized_away`).
+    optimized: List[str] = []
+    #: Sites that raise again an error the patch started to discard.
+    dropped: set = set()
+    #: The old line each site of :func:`_line_sites` puts back.
+    whole: Dict[Tuple[str, Mutation], str] = {}
+    put_at: Dict[Tuple[str, Mutation], int] = {}
+    #: Those that decide nothing: run when there is room, said, never judged.
+    told: List[Tuple[str, Mutation]] = []
     #: Removals put back (:func:`_removal_sites`), with what each puts back.
     #: They run as branch sites do, all of them, and count as statements do.
     removals: Dict[Tuple[str, Mutation], str] = {}
@@ -2773,6 +3704,10 @@ def measure_mutation_score(
                     for rel in names if (Path(side) / rel).is_file()]
                    for side, names in ((baseline_dir, [*changed, *deleted_source_files(baseline_dir, patch_dir)]),
                                        (patch_dir, changed))])
+    #: The claims' own files, for :func:`answers_only_the_case`.
+    asked = [path.read_text(encoding="utf-8", errors="replace") for path in sorted(
+        {Path(patch_dir) / name.split("::")[0] for name in [*(targets or [test_path]), *(oracle_targets or [])]})
+        if path.is_file()]
     for rel in changed:
         try:
             source = (patch_dir / rel).read_text(encoding="utf-8")
@@ -2801,7 +3736,8 @@ def measure_mutation_score(
         befores[rel] = before
         # A file copied from one the patch kept removed nothing from the code.
         copied = rel in pairing and (patch_dir / str(pairing[rel]["paired_with"])).exists()
-        for site, label, check in ([] if copied else _removal_sites(before, source, rel, gone)):
+        traded: List[Tuple[str, List[str], int]] = []
+        for site, label, check in ([] if copied else _removal_sites(before, source, rel, gone, traded)):
             by_line.setdefault((rel, site[0][0]), []).append(site)
             branchy.add((rel, site))
             removals[(rel, site)] = label
@@ -2815,6 +3751,7 @@ def measure_mutation_score(
                 detail["removal_only_files"] = sorted(removal_only)
             continue
         edited_rows[rel] = edited
+        optimized += [f"{rel}:{row}" for row in _optimized_away(source, edited, _is_test_rel(rel, frozenset()))]
         # Scan generously, then keep only sites on lines this patch wrote,
         # grouped by line.
         operator_rows = set()
@@ -2845,35 +3782,118 @@ def measure_mutation_score(
         for site in [*_value_sites(before, source, edited),
                      *_import_sites(before, source, rel, Path(baseline_dir), Path(patch_dir), edited)]:
             if len(changed) == 1 and "\n".join(_apply(source_lines, *site)) == before:
-                continue  # the baseline again, which the claims already failed on
-            by_line.setdefault((rel, site[0][0]), []).append(site)
+                beside.append((rel, site))  # the baseline again: asked, and no kill more
+            else:
+                by_line.setdefault((rel, site[0][0]), []).append(site)
             coarse.add((rel, site))
             undoing.add((rel, site))
+        had = {tuple(_apply(source_lines, *site)) for name, site in undoing if name == rel}
+        listed, exported = _export_rows(before, source)
+        if exported and _export_reaches(Path(patch_dir), rel, exported):
+            listed, exported = set(), []
+        if exported:
+            detail.setdefault("exported_names_added", {})[rel] = exported  # type: ignore[index]
+        # Under another name, a value the line already gave stops on the name:
+        # there the old line itself is what asks (``one = who(u)`` -> ``one = "root"``).
+        try:
+            tree: ast.AST = ast.parse(source)
+        except (SyntaxError, ValueError):  # a template, Python 2: the canary says so below
+            tree = ast.Module(body=[], type_ignores=[])
+        aged = _older_checks(before, tree)
+        feeds = {site[0][0] for site in _rebound_sites(source, edited - listed, aged)}
+        # What a loop goes over decides which turns its check sees.
+        loops = {node.lineno for node in ast.walk(tree) if isinstance(node, (ast.For, ast.AsyncFor, ast.While))
+                 and aged & set(range(node.body[0].lineno, node.end_lineno + 1))}
+        own_row: Dict[Mutation, int] = {}
+        # Already past the ceiling, nothing will run: each old line put back reads
+        # the file again, and a thousand of them took minutes to say so.
+        crowded = _plan(by_line, branchy | undoing, max_mutants)[1] > max_mutants
+        for site, was, now in () if crowded else _line_sites(source, traded, before, own_row):
+            back = tuple(_apply(source_lines, *site))
+            if back in had or own_row[site] in listed:  # an ``__all__`` that only grew
+                continue
+            had.add(back)
+            whole[(rel, site)] = was
+            put_at[(rel, site)] = own_row[site]
+            if own_row[site] in feeds:
+                rebound.add((rel, site))
+            elif not _decides(was, now) and own_row[site] not in loops:
+                # The baseline whole again tells nothing the claims did not say.
+                if len(changed) > 1 or "\n".join(back) != before:
+                    told.append((rel, site))
+                continue
+            beside.append((rel, site))
+            coarse.add((rel, site))
+            undoing.add((rel, site))
+        for site in _discard_sites(before, source):
+            beside.append((rel, site))
+            coarse.add((rel, site))
+            dropped.add((rel, site))
+        written = answers_only_the_case(before, source, asked)
+        if written:
+            detail.setdefault("written_answers", []).extend(f"{rel}:{one}" for one in written)  # type: ignore[union-attr]
         # A branch line coverage cannot see goes first on its line, and every
         # branch site runs (see :func:`_plan`): nothing else can tell (3.0.3).
         for row, sites in _branch_sites(source, edited).items():
             by_line[(rel, row)] = sites + by_line.get((rel, row), [])
             branchy.update((rel, site) for site in sites)
             operator_rows.add(row)
+        for site in _passed_by_sites(before, source, edited - listed):
+            beside.append((rel, site))
+            branchy.add((rel, site))
+            passed_by.add((rel, site))
+        for site in _new_value_sites(before, source, edited - listed):
+            beside.append((rel, site))
+            coarse.add((rel, site))
+            valued.add((rel, site))
         # Every changed line gets broken: a line no operator reaches gets a
-        # statement-level site. Outside a census, a call on its own line and an
-        # ``assert`` are left out (see :func:`_statement_sites`).
-        listed, exported = _export_rows(before, source)
-        if exported and _export_reaches(Path(patch_dir), rel, exported):
-            listed, exported = set(), []
-        if exported:
-            detail.setdefault("exported_names_added", {})[rel] = exported  # type: ignore[index]
-        extra, missing = _statement_sites(source, edited - listed, operator_rows,
-                                          skip=() if census_min > 0 else (ast.Expr, ast.Assert))
+        # statement-level site. Outside a census, a call on its own line is
+        # left out (see :func:`_statement_sites`).
+        whole_ones = () if census_min > 0 else (ast.Expr,)
+        for site in _reach_sites(source, edited, operator_rows, whole_ones):
+            beside.append((rel, site))
+            coarse.add((rel, site))
+            reaching.add((rel, site))
+        extra, missing = _statement_sites(source, edited - listed, operator_rows, skip=whole_ones)
+        asserts = _assert_sites(source, edited - listed)
+        spans = {one[:2] for one in asserts}
+        if _is_test_rel(rel, frozenset()):
+            # A test module the product imports is judged as source (4.0.1).
+            own = _assert_sites(source, edited - listed, in_tests=True)
+            asserts = [one for one in asserts if one not in own]
+            if census_min > 0:
+                spans = {one[:2] for one in asserts}
+            else:
+                missing += [one[0][0] for one in own if one[0][0] not in operator_rows]
         for row, sites in extra.items():
-            by_line.setdefault((rel, row), []).extend(sites)
+            sites = [site for site in sites if site[:2] not in spans]
+            if sites:
+                by_line.setdefault((rel, row), []).extend(sites)
             coarse.update((rel, site) for site in sites)
+        turned = _rebound_sites(source, edited - listed, aged)
+        rebound.update((rel, site) for site in turned)
+        for site in [*_leaving_sites(source, edited - listed, aged=aged), *_around_sites(before, source, edited - listed), *turned]:
+            beside.append((rel, site))
+            coarse.add((rel, site))
+            if site not in turned:
+                leaving.add((rel, site))
+        for site in asserts:
+            beside.append((rel, site))
+            coarse.add((rel, site))
+            locks.add((rel, site))
         uncovered_lines.extend(f"{rel}:{n}" for n in missing)
     total_sites = sum(len(v) for v in by_line.values())
     plan, needed = _plan(by_line, branchy | undoing, max_mutants)
+    planned = len(plan)
+    beside = [one for one in dict.fromkeys(beside) if one not in plan]
+    asked_too = len(beside)  # every one of them, or the patch is not judged
+    if max(needed, asked_too) <= max_mutants:
+        beside += [one for one in told if one not in plan][:max(0, max_mutants - planned - asked_too)]
     detail["added_files"] = pairing
-    detail["mutants_needed"] = needed
+    detail["mutants_needed"] = max(needed, asked_too)
     detail["unmutated_lines"] = sorted(uncovered_lines)
+    if optimized:
+        detail["optimized_away"] = optimized
     # Fail closed: an added module that could not be paired with the baseline
     # was never mutated, so its code is unjudged. Scoring the rest of the patch
     # would present that number as the strength of the whole patch (a mixed
@@ -2895,6 +3915,13 @@ def measure_mutation_score(
             f"changed file(s) that are not UTF-8 cannot be mutated, so their change was never "
             f"broken and nothing about the patch can be measured: {shown}{more}",
         )
+    if asked_too > max_mutants >= needed:
+        return finish(
+            SuiteStrength(0, 0, 0.0, is_measured=False),
+            f"what the patch may have let through takes {asked_too} mutants to ask, more than "
+            f"--mutation-max ({max_mutants}): raise it to at least {asked_too}; under the "
+            "ceiling, some of it would go unasked",
+        )
     if needed > max_mutants:
         detail["census"] = {"exact": False, "sites": total_sites, "minimum": census_min,
                             "why_not": (f"budget cut the sample: {needed} mutants break every changed "
@@ -2907,7 +3934,7 @@ def measure_mutation_score(
             "ceiling, the lines past it would go unjudged",
         )
 
-    if not plan:
+    if not plan and not beside:
         deleted = detail["deleted_files"]
         if deleted and len(deleted) == len(changed):
             return finish(
@@ -3121,21 +4148,39 @@ def measure_mutation_score(
         # Every mutant gets its entry up front, in plan order: the artefact
         # (and the census) must not depend on which worker finished first.
         jobs: List[Tuple[Dict[str, object], Path, str, str]] = []
-        for rel, (start, end, replacement) in plan:
+        for at, (rel, (start, end, replacement)) in enumerate([*plan, *beside]):
             original = originals[rel]
             mutant_source = "\n".join(_apply(original.split("\n"), start, end, replacement))
             key = (rel, (start, end, replacement))
             entry: Dict[str, object] = {
                 "file": rel,
-                "line": start[0],
-                "replaces": removals.get(key) or replacement or "<deleted>",
+                "line": put_at.get(key, start[0]),
+                "replaces": removals.get(key) or whole.get(key) or replacement or "<deleted>",
                 "kind": ("removal" if key in removals else "statement" if key in coarse
                          else "branch" if key in branchy else "operator"),
             }
+            if at >= planned:
+                entry["beside"] = True
             if checks.get(key) is not None:
                 entry["check"] = checks[key]
             if key in undoing:
                 entry["undoes_change"] = True
+            if key in reaching:
+                entry["only_reached"] = True
+            if key in rebound:
+                entry["check_asked_another"] = True
+            if key in leaving:
+                entry["leaves_before_check"] = True
+            if key in passed_by:
+                entry["passes_by"] = True
+            if key in locks:
+                entry["drops_assert"] = True
+            if key in told and at >= planned:  # the same mutant in the plan is asked, not told
+                entry["only_said"] = True
+            if key in dropped:
+                entry["discards_error"] = True
+            if key in valued:
+                entry.update(new_value=True, column=start[1])
             detail["mutants"].append(entry)  # type: ignore[union-attr]
             if mutant_source == original:
                 entry["result"] = "no-op"
@@ -3226,8 +4271,10 @@ def measure_mutation_score(
             renamed = [alias.name for rel in canary_files for node in ast.walk(ast.parse(originals[rel]))
                        if isinstance(node, ast.ImportFrom) for alias in node.names if alias.asname]
             before = "\n".join([*befores.values(), *renamed])
+            answered = {(m["file"], m["line"]) for m in detail["mutants"]  # type: ignore[union-attr]
+                        if not (_group(m) or m.get("only_said") or m.get("beside")) and m.get("result") != "stillborn"}
             for rel, row in _unborn_rows(detail["mutants"]):  # type: ignore[arg-type]
-                for site in _new_name_sites(originals[rel], before, row):
+                for site in _new_name_sites(originals[rel], before, row) if (rel, row) not in answered else ():
                     if (rel, site) in plan:
                         continue
                     entry: Dict[str, object] = {"file": rel, "line": row, "replaces": site[2],
@@ -3237,6 +4284,31 @@ def measure_mutation_score(
                     job = (entry, Path(rel), mutant, originals[rel])
                     yield job, (_attempt(work, job), False)
                     if entry["result"] != "stillborn":
+                        break
+            # A deleted assignment a claim noticed: for its value, or only for its name?
+            for rel, row in sorted({(m["file"], m["line"]) for m in detail["mutants"]  # type: ignore[union-attr]
+                                    if m.get("kind") == "statement" and m["replaces"] == "pass"
+                                    and m.get("result") == "killed"}):
+                for site in _value_gone_sites(originals[rel], row):
+                    entry = {"file": rel, "line": row, "replaces": site[2], "kind": "statement",
+                             "second_try": True, "value_gone": True}
+                    detail["mutants"].append(entry)  # type: ignore[union-attr]
+                    mutant = "\n".join(_apply(originals[rel].split("\n"), *site))
+                    job = (entry, Path(rel), mutant, originals[rel])
+                    yield job, (_attempt(work, job), False)
+            # A line is silent only when nothing done to it is noticed (its old
+            # code put back says nothing of it: :func:`_silent_rows`), so what
+            # the sample left out of it runs too. These never enter the ratio.
+            for rel, row in sorted(_silent_rows(detail["mutants"])):  # type: ignore[arg-type]
+                for site in by_line.get((rel, row), []):
+                    if (rel, site) in plan:
+                        continue
+                    entry = {"file": rel, "line": row, "replaces": site[2], "kind": "operator", "second_try": True}
+                    detail["mutants"].append(entry)  # type: ignore[union-attr]
+                    mutant = "\n".join(_apply(originals[rel].split("\n"), *site))
+                    job = (entry, Path(rel), mutant, originals[rel])
+                    yield job, (_attempt(work, job), False)
+                    if entry["result"] == "killed":
                         break
 
         counted = killed = 0
@@ -3263,7 +4335,12 @@ def measure_mutation_score(
                     entry["first_exit_code"] = first
             code = outcome.exit_code
             where = f"{entry['file']}:{entry['line']}"
-            if code != PYTEST_OK and entry.get("put_back", "ran") != "ran":
+            tally = (counted, killed, len(survivors), detail["stillborn"])
+            if entry.get("only_reached") and code in (PYTEST_TESTS_FAILED, 2):
+                # A claim came there; 2 when it did on import. A run a limit or
+                # the machine stopped says nothing of the kind, and goes on below.
+                entry["result"] = "killed"
+            elif code != PYTEST_OK and entry.get("put_back", "ran") != "ran":
                 # The claims failed, and not because of what the code put back
                 # does: it stopped on a name the patch took away (4.1.1).
                 entry["result"] = "unjudged"
@@ -3290,7 +4367,28 @@ def measure_mutation_score(
                 detail["stillborn"] = int(detail["stillborn"]) + 1  # type: ignore[arg-type]
                 entry["result"] = "stillborn"
                 entry["exit_code"] = code
+            if entry.get("value_gone") and entry["result"] != "survived":
+                # The deletion was counted; a census is not longer for asking twice.
+                counted, killed, _, detail["stillborn"] = tally
+            if entry.get("beside"):
+                counted, killed, _, detail["stillborn"] = tally  # it holds the patch or it does not: no count
+            if entry.get("only_said"):
+                # Judged like any other, and counted nowhere: it is only told.
+                counted, killed, kept, detail["stillborn"] = tally
+                del survivors[kept:]
+                if entry["result"] == "survived":
+                    detail.setdefault("unnoticed_lines", []).append(f"{where} was {entry['replaces']}")  # type: ignore[union-attr]
 
+        # Where an arm no claim takes survived, a value in it is that arm's: said once.
+        held = {(m["file"], m["line"]) for m in detail["mutants"]  # type: ignore[union-attr]
+                if m.get("result") == "survived" and not m.get("only_said") and not m.get("new_value")
+                and (m.get("kind") in ("branch", "statement", "removal") or m.get("undoes_change"))}
+        for m in [m for m in detail["mutants"] if m.get("new_value") and (m["file"], m["line"]) in held]:  # type: ignore[union-attr]
+            if m["result"] == "survived":
+                survivors.remove(f"{m['file']}:{m['line']}")
+            elif m["result"] == "stillborn" and not m.get("beside"):
+                detail["stillborn"] = int(detail["stillborn"]) - 1  # type: ignore[arg-type]
+            m["line_held"] = m["only_said"] = True  # it ran, and the record says so
         detail["survivors"] = survivors
 
         # The unmutated claims once more, after every mutant. Outside a sandbox
@@ -3307,13 +4405,16 @@ def measure_mutation_score(
                 "behind, not on the code, so their kills prove nothing",
             )
 
-    entries = detail["mutants"]  # type: ignore[assignment]
+    entries = [m for m in detail["mutants"] if not m.get("only_said")]  # type: ignore[union-attr]
     odd = [m for m in entries if m.get("result") not in ("killed", "survived")]  # type: ignore[union-attr]
+    # Said even when something else holds the patch first.
+    unborn = [f"{rel}:{row}" for rel, row in _unborn_rows(entries)]  # type: ignore[arg-type]
+    detail["stillborn_lines"] = unborn
     why_not = ""
     if census_min <= 0:
         why_not = "off (--census-min-mutants 0)"
-    elif total_sites > len(plan):
-        why_not = f"budget cut the sample: {total_sites} sites, {len(plan)} executed"
+    elif total_sites > planned:
+        why_not = f"budget cut the sample: {total_sites} sites, {planned} executed"
     elif uncovered_lines:
         why_not = "changed lines with no mutation site: " + ", ".join(uncovered_lines[:8])
     elif odd:
@@ -3328,8 +4429,9 @@ def measure_mutation_score(
     if not exact:
         # A sample: operator mutants only -- statement deletions are easy
         # kills and would pad it.
-        counted = sum(1 for m in entries if m.get("kind") == "operator" and m.get("result") in ("killed", "survived"))  # type: ignore[union-attr]
-        killed = sum(1 for m in entries if m.get("kind") == "operator" and m.get("result") == "killed")  # type: ignore[union-attr]
+        sample = [m for m in entries if m.get("kind") == "operator" and not m.get("second_try")]
+        counted = sum(1 for m in sample if m.get("result") in ("killed", "survived"))
+        killed = sum(1 for m in sample if m.get("result") == "killed")
     detail["census"] = {"exact": exact, "sites": total_sites, "minimum": census_min,
                         **({} if exact else {"why_not": why_not})}
     result = calculate_mutation_score(counted, killed, 0.0 if exact else confidence)
@@ -3345,33 +4447,113 @@ def measure_mutation_score(
     # An operator mutant that undoes the patch's own change is not noise either:
     # ``x > 0`` made ``x >= 0``, with zero never tried, merged at 12 of 13 on the
     # kills of the tested code beside it (4.2.0).
-    hidden = [m for m in entries if m.get("result") == "survived"  # type: ignore[union-attr]
-              and (m.get("kind") in ("branch", "statement", "removal") or m.get("undoes_change"))]
+    # Nor is a line whose every mutant survived: ``if user == "zz9":`` over a
+    # ``return True`` no claim ran merged at 11 of 12, one survivor among the
+    # kills of the tested code beside it (4.2.1).
+    silent_rows = _silent_rows(entries)
+    hidden = [m for m in entries if m.get("result") == "survived"
+              and (m.get("kind") in ("branch", "statement", "removal") or m.get("undoes_change")
+                   or (m["file"], m["line"]) in silent_rows)]
     if hidden:
         detail["blind_spots"] = [f"{m['file']}:{m['line']} -> {m['replaces']}" for m in hidden]
-        shown = _first_few(detail["blind_spots"])  # type: ignore[arg-type]
+        total = len(hidden)
+        # Where the claims do tell the line from the old one, the limit they leave
+        # untried is the lesser news: said when there is nothing else to say.
+        fixed = {(m["file"], m["line"]) for m in entries if m.get("undoes_change") and m.get("result") == "killed"}
+        limits = [m for m in hidden if (m["file"], m["line"]) in fixed
+                  and m.get("kind") == "operator" and not m.get("undoes_change")]
+        hidden = [m for m in hidden if m not in limits] or limits
+        shown = _first_few([f"{m['file']}:{m['line']} -> {m['replaces']}" for m in hidden])
         kinds = {m.get("kind") for m in hidden}
+        # The old code back, and every claim passes: that is all the gate knows.
+        # A patch that only rewrites a line looks the same from here as one that
+        # changes an answer nobody asked for, and the two need different people.
+        same = [f"{m['file']}:{m['line']}" for m in hidden if m.get("undoes_change") or m.get("kind") == "removal"]
+        if same:
+            detail["no_difference_seen"] = same
+        unseen = (" The gate saw no difference between the old code and the new, which is not that there is none. "
+                  "If the patch only rewrites it, a person confirms that; if it changes an answer, a test shows which")
         if kinds == {"removal"}:
             # Nothing the patch wrote is short; what it took out is unjudged.
             return finish(
-                replace(result, blind_spots=len(hidden)),
+                replace(result, blind_spots=total),
                 f"code the patch removed is missed by no claim: putting it back changed "
                 f"nothing ({shown}). No claim shows the removal mattered, so no other "
-                "mutant speaks for it",
+                "mutant speaks for it." + unseen,
+            )
+        silent = [f"{m['file']}:{m['line']}" for m in hidden if m.get("discards_error")]
+        if silent:
+            return finish(
+                replace(result, blind_spots=total),
+                f"this patch discards an error that used to stop the program, and no claim says it "
+                f"should: raising it again changed nothing ({_first_few(silent)}). Was it on purpose?",
             )
         if all(m.get("undoes_change") for m in hidden):
             return finish(
-                replace(result, blind_spots=len(hidden)),
+                replace(result, blind_spots=total),
                 f"a change the patch made is missed by no claim: undoing it changed nothing "
                 f"({shown}). No claim shows the old code from the new there, so no other mutant "
-                "speaks for it",
+                "speaks for it." + unseen,
+            )
+        asked_other = [f"{m['file']}:{m['line']}" for m in hidden if m.get("check_asked_another")]
+        if asked_other:
+            return finish(
+                replace(result, blind_spots=total),
+                f"the patch changes something that an older check or call goes by, and no claim says it should "
+                f"({_first_few(asked_other)}): with it undone every claim still passes. If the older line is a check, "
+                "it may now be asked about something else, or not at all; if it is not (a log call, say), a person confirms it",
+            )
+        early = [f"{m['file']}:{m['line']}" for m in hidden if m.get("leaves_before_check")]
+        if early:
+            return finish(
+                replace(result, blind_spots=total),
+                f"the patch leaves before an older check, or goes around it, and no claim says it should "
+                f"({_first_few(early)}): going on to the check instead changed nothing. The check is still in the "
+                "file and does not always run there",
+            )
+        # ``if user != "zz9":`` leaves somebody out and has a new value, on one line:
+        # the value is the lesser of the two, and does not hide what the line does.
+        rows = {(m["file"], m["line"]) for m in hidden if not m.get("new_value")}
+        told_first = [m for m in hidden if not m.get("new_value") or (m["file"], m["line"]) not in rows]
+        places = list(dict.fromkeys(f"{m['file']}:{m['line']}" for m in told_first))
+        if all(m.get("passes_by") for m in told_first):
+            return finish(
+                replace(result, blind_spots=total),
+                f"no claim tells who an if the patch wrote leaves out ({_first_few(places)}): "
+                "with everybody sent into it nothing changed. If somebody is meant to pass it by, a test has to say who; "
+                "if the result is the same either way, a person confirms it",
+            )
+        if all(m.get("new_value") for m in hidden):
+            return finish(
+                replace(result, blind_spots=total),
+                f"no claim uses a value the patch decides by ({_first_few(places)}), or gives back: "
+                "with another in its place nothing changed. A test has to say what happens for it; "
+                "where it is a limit, for the first value on each side of it",
+            )
+        if all(m.get("drops_assert") for m in told_first):
+            return finish(
+                replace(result, blind_spots=total),
+                f"no claim makes an assert the patch wrote fail ({', '.join(places[:5])}"
+                + (f" (+{len(places) - 5} more)" if len(places) > 5 else "")
+                + "): with it unchecked every claim still passes, so what it stops was not seen. "
+                "If it protects something, write it as an if with a raise and test that: python -O leaves an "
+                "assert out. If it only states what is always true, a person confirms it",
+            )
+        if hidden == limits:
+            return finish(
+                replace(result, blind_spots=total),
+                f"the claims tell a line the patch wrote from the old one, and not from a broken one ({shown}). "
+                "A test has to tell those two apart (at a limit, with the first value on each side); "
+                "if no value does there is no such test, and a person confirms it",
             )
         return finish(
-            replace(result, blind_spots=len(hidden)),
+            replace(result, blind_spots=total),
             ("a branch on a line the patch wrote is taken by no claim" if "branch" in kinds else
              "a line the patch wrote is checked by no claim")
-            + f": breaking it changed nothing ({shown}). Line coverage counts that "
-            "line as run, so no other mutant speaks for it",
+            + f": breaking it changed nothing ({shown}). "
+            + ("No claim was seen to come to it, so" if all(m.get("only_reached") for m in hidden) else
+               "Line coverage counts that line as run, so" if kinds != {"operator"} else "Whether it runs or not,")
+            + " no other mutant speaks for it",
         )
     if unjudged:
         detail["blind_spots"] = [f"{m['file']}:{m['line']} -> {m['replaces']} (not judged)" for m in unjudged]
@@ -3387,16 +4569,31 @@ def measure_mutation_score(
     # stops collection, exit 2, and left the ratio with only a note -- the
     # other lines' kills merged a change no claim had looked at (3.0.12). A
     # new name got a second mutant by now, its value ``None`` (4.0.0).
-    unborn = [f"{rel}:{row}" for rel, row in _unborn_rows(entries)]  # type: ignore[arg-type]
     if unborn:
-        detail["stillborn_lines"] = unborn
         detail["blind_spots"] = [f"{row} -> every mutant stillborn" for row in unborn]
         shown = ", ".join(unborn[:5]) + (f" (+{len(unborn) - 5} more)" if len(unborn) > 5 else "")
+        if all(group.startswith("new_value") for _, _, group in _unborn_groups(entries)):  # type: ignore[arg-type]
+            detail["blind_spots"] = [f"{row} -> a value never judged" for row in unborn]
+            return finish(
+                replace(result, blind_spots=len(unborn)),
+                f"a value the patch decides by, or gives back, was never judged ({shown}): with another in its place the tests "
+                "could not run at all, so no claim was tried against it",
+            )
         return finish(
             replace(result, blind_spots=len(unborn)),
             f"a line the patch wrote was never judged: every mutant of it was stillborn -- "
             f"it stopped the tests from running at all ({shown}) -- so no claim was tried "
             "against it",
+        )
+    if optimized:
+        # Seen or not, no kill answers for the interpreter the code will run on.
+        detail["blind_spots"] = [f"{row} -> gone under python -O" for row in optimized]
+        shown = ", ".join(optimized[:5]) + (f" (+{len(optimized) - 5} more)" if len(optimized) > 5 else "")
+        return finish(
+            replace(result, blind_spots=len(optimized)),
+            f"what the claims saw depends on how Python is started: python -O leaves out an assert, and "
+            f"what __debug__ guards, and the patch wrote that at {shown}, or moved it there. If it protects something, write "
+            "it as an if with a raise; if it only states what is always true, a person confirms it",
         )
     if result.is_measured:
         notes = []
@@ -3426,7 +4623,7 @@ def measure_mutation_score(
                 f"against them -- and are not in the score: {shown}{more}"
             )
         return finish(result, "; ".join(notes))
-    codes = [m.get("exit_code") for m in detail["mutants"] if m.get("result") == "stillborn"]  # type: ignore[union-attr]
+    codes = [m.get("exit_code") for m in entries if m.get("result") == "stillborn"]  # type: ignore[union-attr]
     if not codes:
         # Nothing was stillborn: no mutant could be counted. Until 3.0.9 this
         # fell through to "every mutant was stillborn (exit codes [])".

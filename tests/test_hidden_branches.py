@@ -154,6 +154,8 @@ class TestABranchMutantRemovesTheArmTheTestsMayNotTake(unittest.TestCase):
 
 TEST_VALUE = "from calc import value\n\n\ndef test_positive():\n    assert value(5) == 6\n"
 PAD_BASE = "def scale(a, b, c):\n    return a * b + c\n\n\ndef is_adult(age):\n    return not age < 18\n"
+#: ``age >= 18`` is not ``not age < 18`` for a NaN: the claim that tells them apart (4.3.0).
+TEST_NAN = "\n\ndef test_not_a_number():\n    from calc import is_adult\n    assert not is_adult(float('nan'))\n"
 PAD_PATCH = "def scale(a, b, c):\n    return c + a * b\n\n\ndef is_adult(age):\n    return age >= 18\n"
 PAD_TEST = ("\n\ndef test_scale():\n    from calc import scale\n    assert scale(2, 3, 4) == 10\n"
             "\n\ndef test_adult():\n    from calc import is_adult\n    assert is_adult(18) is True\n"
@@ -199,8 +201,11 @@ class TestTheMeasuredCasesNoLongerLookStrong(unittest.TestCase):
                 self.assertTrue(score.blind_spots, detail["mutants"])
                 self.assertIn("taken by no claim", detail["reason"])
                 self.assertIn("calc.py:2", detail["survivors"], detail["mutants"])
-                survived = [m for m in detail["mutants"] if m["result"] == "survived"]
-                self.assertTrue(all(m["kind"] == "branch" for m in survived), survived)
+                survived = [m for m in detail["mutants"] if m["result"] == "survived" and not m.get("only_said")]
+                self.assertIn((2, "branch"), {(m["line"], m["kind"]) for m in survived}, survived)
+                # Beside it, only an old line whose return no claim notices (4.3.0).
+                self.assertLessEqual({m["replaces"] for m in survived if m["kind"] != "branch"},
+                                     {"return x + 1", "return not age < 18"}, survived)
 
     def test_kills_elsewhere_cannot_dilute_the_branch_survivor(self):
         """Counted in the ratio, 1 survivor among 11 kills would clear the floor (lower 0.758)."""
@@ -229,13 +234,13 @@ class TestTheMeasuredCasesNoLongerLookStrong(unittest.TestCase):
 
     def test_a_test_for_each_arm_kills_both_and_the_score_stands(self):
         """The fix must not tax honest code: both arms tested, every mutant dies."""
-        tests = TEST_VALUE + "\n\ndef test_zero():\n    assert value(0) == 999\n"
+        tests = TEST_VALUE + "\n\ndef test_zero():\n    assert value(0) == 999\n" + TEST_NAN
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             _tree(root, HIDDEN["ternary"], tests)
             score, detail = measure_mutation_score(
                 root / "baseline", root / "patch", "test_calc.py",
-                targets=CLAIMS + ["test_calc.py::test_zero"])
+                targets=CLAIMS + ["test_calc.py::test_zero", "test_calc.py::test_not_a_number"])
         self.assertEqual(detail["survivors"], [], detail["mutants"])
         self.assertTrue(score.is_strong, detail)
 
@@ -245,16 +250,32 @@ class TestTheMeasuredCasesNoLongerLookStrong(unittest.TestCase):
         self.assertEqual(kinds[:1], ["branch"], detail["mutants"])
         self.assertEqual(detail["mutants_needed"], 4)  # the lookup + one per line
 
+    def test_without_the_nan_only_the_old_comparison_is_asked(self):
+        """What the rewritten comparison costs honest code: that one line, and nothing else (4.3.0)."""
+        tests = TEST_VALUE + "\n\ndef test_zero():\n    assert value(0) == 999\n"
+        for name in ("ternary", "one-line if"):
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                _tree(root, HIDDEN[name], tests)
+                row = (root / "patch" / "calc.py").read_text().split("\n").index("    return age >= 18") + 1
+                score, detail = measure_mutation_score(
+                    root / "baseline", root / "patch", "test_calc.py",
+                    targets=CLAIMS + ["test_calc.py::test_zero"])
+                self.assertFalse(score.is_strong, detail)
+                self.assertEqual([(m["line"], m["replaces"]) for m in detail["mutants"]
+                                  if m["result"] == "survived" and not m.get("only_said")],
+                                 [(row, "return not age < 18")], detail["mutants"])
+
     def test_a_claim_that_finds_the_key_kills_the_lookup_mutant(self):
         """An honest table with a test for its entry leaves no blind spot."""
-        tests = TEST_VALUE + "\n\ndef test_zero():\n    assert value(0) == 999\n"
+        tests = TEST_VALUE + "\n\ndef test_zero():\n    assert value(0) == 999\n" + TEST_NAN
         for name in ("dict get", "dict get or", "dict get then if"):
             with self.subTest(name), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 _tree(root, HIDDEN[name], tests)
                 score, detail = measure_mutation_score(
                     root / "baseline", root / "patch", "test_calc.py",
-                    targets=CLAIMS + ["test_calc.py::test_zero"])
+                    targets=CLAIMS + ["test_calc.py::test_zero", "test_calc.py::test_not_a_number"])
                 self.assertEqual(detail["survivors"], [], detail["mutants"])
                 self.assertEqual(detail["blind_spots"], [], detail["mutants"])
                 # The lookup's mutant, and in ``dict get or`` the ``or``'s too.

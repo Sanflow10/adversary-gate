@@ -26,6 +26,7 @@ it does not merge.
 from __future__ import annotations
 
 import ast
+import builtins
 import os
 import re
 import shutil
@@ -220,6 +221,32 @@ def suite_oracle_tree(baseline_dir: Path, patch_dir: Path, into: Path) -> Path:
         if target.is_symlink() or target.is_file():
             target.unlink()
     return tree
+
+
+#: Where a traceback ends, and with what: ``test_x.py:5: ImportError``, or ``test_x.py:5: in test_x``.
+_STOPPED_AT = re.compile(r"^(\S.*?\.py):\d+: (.+)$", re.M)
+_RAISED = re.compile(r"^(?:E +|FAILED \S+ - )(\w+(?:\.\w+)*(?:Error|Exception)): (.*)$", re.M)
+_NOT_THERE = re.compile(r"(?:module|type object) '|'(\w+)' object has no attribute")
+
+
+def _name_not_there(output: str, test_path: str) -> str:
+    """The error of a test that failed for a name missing where the test itself asked for it, or ``""``."""
+    # ``from shop import extra`` at the top of the file stops the collection and
+    # proves nothing; inside the test it failed the test, and that read as a fix.
+    # Raised in the product, a missing name may be the very bug: that one stays.
+    stops, raised = _STOPPED_AT.findall(output), _RAISED.findall(output)
+    where, ended = stops[-1] if stops else (test_path, "")
+    kind, said = raised[-1] if raised else ("", "")
+    if re.fullmatch(r"\w+(Error|Exception)", ended) and ended != kind:
+        kind, said = ended, ""
+    if where != test_path and not is_test_rel(where, frozenset()):
+        return ""
+    if kind == "AttributeError":
+        found = _NOT_THERE.search(said)
+        # ``'NoneType' object has no attribute``: a wrong value came back, which is an answer.
+        if not found or (found.group(1) or "") in {"NoneType", *dir(builtins)}:
+            return ""
+    return f"{kind}: {said}"[:160] if kind in ("ImportError", "ModuleNotFoundError", "NameError", "AttributeError") else ""
 
 
 @dataclass(frozen=True)
@@ -820,8 +847,9 @@ class Gate:
         Only a ``discarded`` verdict is examined: a test with no baseline copy
         that passes on the patch. The baseline tree gets the patch's test files
         laid over it and the claim runs there. Every run failing with exit 1
-        upgrades it to ``fixed``: the patch makes pass a test that fails on the
-        code it replaced. Passing there too, or not running at all (exit 2: it
+        upgrades it to ``fixed``, unless it only stopped at a name that is not
+        there yet: the patch makes pass a test that fails on the code it
+        replaced. Passing there too, or not running at all (exit 2: it
         imports something the patch added), leaves it ``discarded`` and says
         which -- a collection error is not a failing assertion, so a test that
         only imports a new name cannot prove a fix. The decision never changes:
@@ -846,7 +874,15 @@ class Gate:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, target)
             codes, output = self._runs(tree, claim.test_path, claim.test_id, policy, limits)
-        if codes and all(code == PYTEST_TESTS_FAILED for code in codes):
+        failed = bool(codes) and all(code == PYTEST_TESTS_FAILED for code in codes)
+        missing = _name_not_there(output, claim.test_path) if failed else ""
+        if missing:
+            verdict.reason = (
+                f"{verdict.reason}; on the baseline's code it stops at a name that is not there yet "
+                f"({missing}), and not at what the code answers, so it is not evidence of a fix"
+            )
+            return verdict
+        if failed:
             run = verdict.outcome_run
             fixed = GateVerdict(
                 claim,
@@ -870,6 +906,7 @@ class Gate:
             fixed.oracle = verdict.oracle
             return fixed
         if codes and all(code == PYTEST_OK for code in codes):
+            verdict.true_before = True
             verdict.reason = (
                 f"{verdict.reason}; it also passes on the baseline's code, so it does not "
                 "tell the two apart (not evidence of a fix)"
@@ -1011,7 +1048,9 @@ class Gate:
 
         The only way to reach ``MERGE`` is for every verdict to be
         ``VERIFIED``, coverage to clear the floor, suite strength to clear the
-        strength floor, and the full suite to still pass on the patch side.
+        strength floor, and the full suite to show nothing newly failing on
+        the patch side: it passes, it was red before in the same tests
+        (4.1.0), or the caller turned it off.
         Missing verdicts, weak suites, malformed inputs, unverified claims and
         open circuits all land on ``INCONCLUSIVE``, which is reportable and
         non-merging.
@@ -1027,7 +1066,7 @@ class Gate:
         5. weak / unmeasured suite strength           -> ``INCONCLUSIVE``
         6. any verdict ``UNVERIFIED``                 -> ``INCONCLUSIVE``
         7. suite could not be judged                  -> ``INCONCLUSIVE``
-        8. exhausted budget, no verdicts              -> ``INCONCLUSIVE``
+        8. ``nuclear`` with rounds left, no verdicts  -> ``INCONCLUSIVE``
 
         Order matters in both directions. Coverage used to be checked *before*
         ``REFUTED``, so a patch whose claim execution proved a regression was
