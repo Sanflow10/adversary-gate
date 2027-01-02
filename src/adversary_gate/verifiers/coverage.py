@@ -324,8 +324,8 @@ def validate_diff(diff_text: str) -> dict[str, set[int]]:
 def _non_code_added_lines(diff_text: str) -> dict:
     """Added lines of ``.py`` files that are blank or comment-only, by path (AG-040).
 
-    Judged from the line's own text in the diff, so only what can never be
-    executed is removed. Docstrings need the whole file: :func:`_never_run_rows`.
+    Judged from the line's own text in the diff: a line of a triple-quoted
+    text that begins with ``#`` goes as well. Docstrings need the whole file: :func:`_never_run_rows`.
     """
     out: dict = {}
     path: str | None = None

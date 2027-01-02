@@ -169,6 +169,9 @@ class GateVerdict:
     #: ``baseline-file`` (a test added to a rewritten file, judged after every
     #: test the baseline had in that file passed on the patch).
     oracle: str = "patch"
+    #: A test the patch added that passes on the baseline's code as well: a
+    #: guard, a test that misses the change or one that copied a bug. Not told apart.
+    true_before: bool = False
     # No ``suite_strength`` here on purpose. It used to be a field defaulting
     # to 1.0, it was never assigned anything else, and patch-level strength is
     # now measured in ``verifiers.strength.measure_mutation_score`` and passed

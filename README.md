@@ -41,6 +41,8 @@ python3 demo/render_gif.py    # rebuilds demo/demo.gif from the captured frames
 
 `demo/demo.py` is an **acceptance test**, not a screenshot: it builds the fixtures, runs the real CLI as a subprocess, reads the real exit codes, and fails if any of the three decisions changes. Its evidence artefacts are checked in under `demo/out/`.
 
+> **`MERGE` does not mean secure, or right.** It means the tests that came with the patch, and the ones already there, support the change. A test can also state a bug as the expected answer, and the gate cannot tell. A change to authentication, permissions, payments or anything else that guards something still needs a person reading the diff.
+
 > **`INCONCLUSIVE` is not an error.** It is the gate saying *"I did not measure that"*, and it is exit 2 so CI treats it as "do not merge yet", not as "pass". See [How `diff_coverage` gets its value](docs/HOW_IT_DECIDES.md#how-diff_coverage-gets-its-value) for the one-step path from `INCONCLUSIVE` to `MERGE`.
 
 ---
@@ -114,8 +116,8 @@ on the share the tests kill) takes at least 5. Then one of two things:
   the step with a warning for that, so keep a required review on the branch).
   If a changed line has no mutant, as the `def` line of a new function, the
   reason gives only the count and `small-change: review` does not apply.
-- **A mutant survived** (`0/3`, `2/3`): your test runs the line but does not
-  check what the break changed. `next_steps` names the line. For a fix to
+- **A mutant survived:** the reason names the line, or gives a count such as
+  `2/3`. Your test runs the line but does not check what the break changed. `next_steps` names the line. For a fix to
   `return max(0, price - price * pct / 100)`, `assert discount(100, 150) >= 0`
   kills none of the three; `== 0` kills two (`price * pct * 100` is negative
   too, and `max` hides it); adding `assert discount(100, 10) == 90` kills all
@@ -334,7 +336,10 @@ everywhere else, leave the default.
 
 Expect `INCONCLUSIVE` on honest pull requests that change a configuration or
 data file, or remove code no test depends on (4.1.0): the gate cannot show a
-test checked those, so a person reviews them. See the
+test checked those, so a person reviews them. From 4.3.0 also expect it on small
+everyday changes no claim looks at: a log line or an `add_argument` put above an
+older one, a value added to an error's text, a new label, a condition written
+another way. See the
 [decision matrix](docs/HOW_IT_DECIDES.md#patch-decision-matrix).
 
 **It runs your tests on your Python.** The gate itself lives in a private venv
@@ -345,13 +350,13 @@ the one your `setup-python` step put there — or on the interpreter you name wi
 `timeout`, `cpu-seconds`, `memory`, `pass-env` and `env` are the CLI flags
 above.
 
-> **Which ref?** `v4.2.1` is the newest release, and the Release workflow that
+> **Which ref?** `v4.3.0` is the newest release, and the Release workflow that
 > publishes it also moves the floating `v4` tag, which follows every 4.x
 > release. `@v3` moves to 3.0.23, the newest 3.x release: the security fixes
-> to the answers that 4.2.1 has, and the old defaults (`sandbox: auto`, the MCP
+> to the answers that 4.2.1 has and none of those in 4.3.0, and the old defaults (`sandbox: auto`, the MCP
 > baseline pin optional). Fixes go to 4.x first, so do not count on more for 3.x. Moving from `@v3` to `@v4` needs bubblewrap on the runner, or
 > `sandbox: none`; GitHub's hosted Ubuntu runners have it. The
-> [CHANGELOG](CHANGELOG.md) says how to keep honest patches merging. `@main` follows `main` and picks up whatever lands
+> [CHANGELOG](CHANGELOG.md) says how to keep honest patches merging (under 4.0.0) and what 4.3.0 stops (under 4.3.0). `@main` follows `main` and picks up whatever lands
 > next. For
 > anything that matters, pin the full commit SHA instead
 > (`uses: Sanflow10/adversary-gate@<full-sha>`), which cannot be moved under
@@ -415,12 +420,12 @@ pip install adversary-gate
 ```
 
 PyPI gets each release from a signed tag through Trusted Publishing, and every
-file carries a PyPI provenance attestation. Versions before 4.2.1,
-except 3.0.23, are unsupported: each lacks fail-open fixes (a patch reaching
+file carries a PyPI provenance attestation. Versions before 4.3.0
+are unsupported, 3.0.23 included: each lacks fail-open fixes (a patch reaching
 `MERGE` it should not) that came after it. To pin the version:
 
 ```bash
-pip install adversary-gate==4.2.1
+pip install adversary-gate==4.3.0
 ```
 
 The same build is attached to the GitHub Release, at a plain public URL — no
@@ -428,7 +433,7 @@ PyPI, no GitHub login:
 
 ```bash
 # The tag carries the "v", the filename does not.
-pip install https://github.com/Sanflow10/adversary-gate/releases/download/v4.2.1/adversary_gate-4.2.1-py3-none-any.whl
+pip install https://github.com/Sanflow10/adversary-gate/releases/download/v4.3.0/adversary_gate-4.3.0-py3-none-any.whl
 ```
 
 Or follow `main` instead of a release:

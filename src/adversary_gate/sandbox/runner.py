@@ -172,8 +172,8 @@ def bwrap_prefix(repo_dir: Path, python: Optional[str] = None,
                  writable: Sequence[Path] = (), readonly: Sequence[Path] = ()) -> List[str]:
     """``bwrap`` argv that runs the next command inside a restricted namespace.
 
-    This is *optional defence in depth* over the resource limits, not a
-    replacement for them: it denies network (``--unshare-net``), hides the
+    This is defence in depth over the resource limits, not a replacement
+    for them, and the CLI asks for it by default (4.0.0): it denies network (``--unshare-net``), hides the
     host's processes (``--unshare-pid``), IPC and hostname, drops every
     capability, makes the system tree read-only and gives the guest a private
     ``/tmp``. What it still does not do is make hostile code safe -- there is
@@ -193,7 +193,7 @@ def bwrap_prefix(repo_dir: Path, python: Optional[str] = None,
     if not bwrap_available():
         raise ValueError(
             "--sandbox bwrap was requested but 'bwrap' is not on PATH; "
-            "install bubblewrap or drop the flag (the resource limits still apply)"
+            "install bubblewrap, or pass --sandbox none (the resource limits still apply)"
         )
 
     root = Path(repo_dir).resolve()

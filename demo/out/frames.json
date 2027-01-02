@@ -1,12 +1,12 @@
 {
- "title": "AdversaryGate v4.2.1 — demonstração ao vivo",
+ "title": "AdversaryGate v4.3.0 — demonstração ao vivo",
  "lines": [
   {
-   "t": "\u001b[1mAdversaryGate v4.2.1 — demonstração ao vivo\u001b[0m",
+   "t": "\u001b[1mAdversaryGate v4.3.0 — demonstração ao vivo\u001b[0m",
    "s": "\u001b[1m"
   },
   {
-   "t": "repositório: fix421",
+   "t": "repositório: next-43-wip",
    "s": "\u001b[90m"
   },
   {
@@ -42,11 +42,11 @@
    "s": "\u001b[90m"
   },
   {
-   "t": "      --baseline /tmp/ag-demo-kulxek7w/baseline",
+   "t": "      --baseline /tmp/ag-demo-tnnw9oyr/baseline",
    "s": "\u001b[90m"
   },
   {
-   "t": "      --patch /tmp/ag-demo-kulxek7w/patch_broken",
+   "t": "      --patch /tmp/ag-demo-tnnw9oyr/patch_broken",
    "s": "\u001b[90m"
   },
   {
@@ -94,7 +94,7 @@
    "s": "\u001b[37m"
   },
   {
-   "t": "    tempo       : 6.0s",
+   "t": "    tempo       : 5.9s",
    "s": "\u001b[90m"
   },
   {
@@ -118,11 +118,11 @@
    "s": "\u001b[90m"
   },
   {
-   "t": "      --baseline /tmp/ag-demo-kulxek7w/baseline",
+   "t": "      --baseline /tmp/ag-demo-tnnw9oyr/baseline",
    "s": "\u001b[90m"
   },
   {
-   "t": "      --patch /tmp/ag-demo-kulxek7w/patch_clean",
+   "t": "      --patch /tmp/ag-demo-tnnw9oyr/patch_clean",
    "s": "\u001b[90m"
   },
   {
@@ -162,7 +162,7 @@
    "s": "\u001b[37m"
   },
   {
-   "t": "    tempo       : 9.9s",
+   "t": "    tempo       : 9.6s",
    "s": "\u001b[90m"
   },
   {
@@ -186,11 +186,11 @@
    "s": "\u001b[90m"
   },
   {
-   "t": "      --baseline /tmp/ag-demo-kulxek7w/baseline",
+   "t": "      --baseline /tmp/ag-demo-tnnw9oyr/baseline",
    "s": "\u001b[90m"
   },
   {
-   "t": "      --patch /tmp/ag-demo-kulxek7w/patch_clean",
+   "t": "      --patch /tmp/ag-demo-tnnw9oyr/patch_clean",
    "s": "\u001b[90m"
   },
   {
@@ -202,11 +202,11 @@
    "s": "\u001b[90m"
   },
   {
-   "t": "      --diff /tmp/ag-demo-kulxek7w/change.diff",
+   "t": "      --diff /tmp/ag-demo-tnnw9oyr/change.diff",
    "s": "\u001b[90m"
   },
   {
-   "t": "      --coverage-json /tmp/ag-demo-kulxek7w/coverage.json",
+   "t": "      --coverage-json /tmp/ag-demo-tnnw9oyr/coverage.json",
    "s": "\u001b[90m"
   },
   {
@@ -238,7 +238,7 @@
    "s": "\u001b[37m"
   },
   {
-   "t": "    tempo       : 9.8s",
+   "t": "    tempo       : 9.7s",
    "s": "\u001b[90m"
   },
   {

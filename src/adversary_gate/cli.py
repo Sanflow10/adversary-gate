@@ -49,7 +49,7 @@ from adversary_gate.core.types import (
 )
 from adversary_gate.sandbox.runner import (
     RESOURCE_DEATH_MARKERS, SandboxResult, _what_was_reported, build_target, resolve_sandbox, run_test,
-    summary_lines, without_colour,
+    without_colour,
 )
 from adversary_gate.verifiers.added_tests import acts_on_import, only_adds_tests
 from adversary_gate.verifiers.coverage import (
@@ -62,7 +62,8 @@ from adversary_gate.verifiers.coverage import (
 )
 from adversary_gate.verifiers.discovery import discover_claims
 from adversary_gate.verifiers.suite_ids import (
-    COLLECT_ARGS, SKIP_REPORT_ARGS, collected_ids, failing_ids, skip_sites, skipped_more,
+    COLLECT_ARGS, SKIP_REPORT_ARGS, collected_ids, skip_sites, skipped_more,
+    skipped as _skipped, suite_failures as _suite_failures,
 )
 from adversary_gate.verifiers.strength import (
     _first_few,
@@ -296,8 +297,8 @@ def _strength_shortfall(mutation, lower, args) -> Optional[Dict[str, Any]]:
 
 def _too_few_mutants(mutation, args) -> Optional[int]:
     """How many kills the floor needs, when the only shortfall is the sample's size."""
-    # Every mutant measured and killed, none stillborn, no line left without a
-    # site, and still under the floor: the change is too small for n out of n
+    # Every mutant of the count measured and killed, none of it stillborn, no
+    # line left without a site, and still under the floor: the change is too small for n out of n
     # to clear it, which is not the same answer as weak tests. None otherwise.
     # The decision does not change; only what it says. (Comments, not a long
     # docstring: a docstring line counts as changed code no test can cover.)
@@ -394,11 +395,17 @@ def _small_change_review(decision, verdicts, full_codes, args, *, coverage_ratio
                 and not _suite_kept(suite_compared))):
         return None
     killed = mutation["mutants_killed"]  # a needed count means a measured mutation
+    # Whoever signs reads what else the gate saw of the change, or could not ask (4.3.0).
+    unasked = [f"{m['file']}:{m['line']}" for m in mutation.get("mutants", ())
+               if m.get("beside") and not m.get("only_said") and m.get("result") not in ("killed", "survived", "no-op")]
+    unnoticed = mutation.get("unnoticed_lines") or ()
+    more = (f"; no claim tells these changed lines from the old ones: {_first_few(unnoticed)}" if unnoticed else "") + (
+        f"; what the change may have let through could not be tried at {_first_few(unasked)}" if unasked else "")
     return {
         "kind": "small_change",
-        "why": (f"every claim held, coverage met and every mutant was killed, but {killed} of "
+        "why": (f"every claim held, coverage met and every mutant that counts was killed, but {killed} of "
                 f"{killed} is too few to measure the tests at this floor ({needed} needed): "
-                "a person reviews the change instead"),
+                "a person reviews the change instead" + more),
         "fix_proven": bool(fix_proven),
         "mutants_killed": killed,
         "kills_needed": needed,
@@ -564,7 +571,7 @@ def _reason(decision, verdicts, decisive, full_codes, args, *, coverage_ratio=No
 #: gate exists to refuse: a baseline test, a harness file, a floor, the policy.
 NEXT_STEP_ACTIONS = frozenset({
     "fix_code", "cover", "kill_mutant", "add_test", "human_review_test_edit",
-    "raise_limit", "see_reason",
+    "raise_instead", "raise_limit", "see_reason",
 })
 
 
@@ -596,6 +603,10 @@ def _uncovered(args) -> Dict[str, List[int]]:
                                witnessed=getattr(args, "witnessed", None))
     except (OSError, ValueError):
         return {}
+
+
+#: What 4.3.0 asks of a line, by the name its mutant carries. The two programs may answer alike.
+_ASKED_SINCE_430 = ("passes_by", "new_value", "check_asked_another", "leaves_before_check", "discards_error")
 
 
 def _next_steps(decision, verdicts, full_codes, args, *, coverage_ratio, mutation,
@@ -693,10 +704,32 @@ def _next_steps(decision, verdicts, full_codes, args, *, coverage_ratio, mutatio
             steps.append({"action": "cover", "file": path, "lines": lines,
                           "why": "changed lines no test executes; a new or existing test must run them"})
     for m in (mutation or {}).get("mutants", []) or []:
-        if m.get("result") == "survived" and not is_test_path(str(m.get("file", ""))):
+        if m.get("result") == "survived" and not m.get("only_said") and not is_test_path(str(m.get("file", ""))):
             steps.append({"action": "kill_mutant", "file": m.get("file"), "line": m.get("line"),
                           "mutation": m.get("replaces"),
-                          "why": "this change to the patched line went unnoticed by every claim"})
+                          "why": "no claim makes this assert fail, and python -O leaves it out; if it protects "
+                                 "something, write it as an if with a raise and test that, and if it only states "
+                                 "what is always true, leave it to a person" if m.get("drops_assert") else
+                                 # The two may be one program, and then no test tells them apart.
+                                 "the old line put back here went unnoticed by every claim; if the two answer "
+                                 "differently somewhere (an empty value, None, zero, NaN, the text of an error, "
+                                 "a file or a call made another way), a test says which answer "
+                                 "is right there; if the patch only rewrites the line there may be no such test, "
+                                 "and a person confirms it" if m.get("undoes_change") and m.get("beside") else
+                                 "no claim notices this change to the patched line; say what the line should do "
+                                 "before writing the test, and not what the code does today; if no input gives "
+                                 "another result there is no such test, and a person confirms it"
+                                 if m.get("beside") or any(m.get(name) for name in _ASKED_SINCE_430) else
+                                 "this change to the patched line went unnoticed by every claim; say what the "
+                                 "line should do before writing the test, and ask a person if that is "
+                                 "not known: a test copied from what the code does today keeps its bugs"})
+    told = {f"{step.get('file')}:{step.get('line')}" for step in steps}
+    for row in (mutation or {}).get("optimized_away", []) or []:
+        if row not in told:
+            path, _, line = row.rpartition(":")
+            steps.append({"action": "raise_instead", "file": path, "line": int(line),
+                          "why": "python -O leaves this out; if it protects something, write it as an if with a "
+                                 "raise, and if it only states what is always true, leave it to a person"})
     census = (mutation or {}).get("census") or {}
     if not steps and (mutation or {}).get("measured") is False and (mutation or {}).get("reason"):
         steps.append({"action": "see_reason", "why": (mutation or {}).get("reason")})
@@ -1205,8 +1238,8 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="N",
         help="ceiling on the mutants run to measure suite strength (default %(default)s). Every "
         "changed line is broken at least once, and the sample is filled up to 12; a change "
-        "that needs more than N mutants to break every line once is not measured. 0 "
-        "disables the measurement",
+        "that needs more than N mutants to break every line once is not measured. What the "
+        "patch may have let through is asked beside those, with a ceiling of N of its own. 0 disables the measurement",
     )
     parser.add_argument(
         "--full-suite-path",
@@ -1359,53 +1392,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return _main(argv)
     finally:
         set_test_support(())
-
-
-def _skipped(stdout: str) -> int:
-    """Tests pytest's count lines say were skipped or xfailed.
-
-    Summed over every count line: a test can print one of its own, which only
-    adds, and never removes pytest's.
-    """
-    return sum(
-        int(count)
-        for line in summary_lines(stdout)
-        for count in re.findall(r"(\d+) (?:skipped|xfailed)\b", line)
-    )
-
-
-def _suite_failures(on_patch, on_baseline) -> Optional[Dict[str, List[str]]]:
-    """Which tests fail where, for a full suite red on both sides (4.1.0), or ``None``."""
-    # Each side is a list of (output, collected ids, exit code) runs: the
-    # baseline's tests and the patch's own on the patch's code; the baseline
-    # twice. ``new`` failed on the patch's code and in no baseline run,
-    # ``flaky`` in some but not all of them, ``fixed`` in every baseline run
-    # and not on the patch's code. ``None`` when any run cannot be read: its
-    # lines do not add up, or they disagree with its exit code (1 and nothing
-    # failed, or something failed under any other code; an interrupted run is
-    # refused by its lines).
-    def failing(runs):
-        sets = []
-        for out, ids, code in runs:
-            found = failing_ids(out, ids) if ids is not None else None
-            if found is None or bool(found) != (code == PYTEST_TESTS_FAILED):
-                return None
-            sets.append(found)
-        return sets
-
-    patch_sets, baseline_sets = failing(on_patch), failing(on_baseline)
-    if patch_sets is None or baseline_sets is None:
-        return None
-    red = frozenset().union(*patch_sets)
-    always = frozenset.intersection(*baseline_sets)
-    ever = frozenset().union(*baseline_sets)
-    return {
-        "new": sorted(red - ever),
-        "flaky": sorted(red & (ever - always)),
-        "fixed": sorted(always - red),
-        "failing_on_patch": sorted(red),
-        "failing_on_baseline": sorted(always),
-    }
 
 
 def _compare_red_suites(attempt, base_full, ids_on_baseline, *, patch_ids, again, baseline_again):
@@ -2489,6 +2475,20 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
         weakened = _weakened(args)
         if decision is Decision.MERGE and weakened:
             reason += "; under weaker rules than the default: " + ", ".join(weakened)
+        unnoticed = (mutation_detail or {}).get("unnoticed_lines")
+        if decision is Decision.MERGE and unnoticed:
+            reason += f"; no claim tells these changed lines from the old ones: {_first_few(unnoticed)}"
+        written = (mutation_detail or {}).get("written_answers")
+        if decision is Decision.MERGE and written:
+            reason += (f"; the answer to a value the claims ask for is written in the code ({_first_few(written)}): "
+                       "if it stands for a rule, ask for another value")
+        true_before = ["::".join(filter(None, (v.claim.test_path, v.claim.test_id)))
+                       for v in verdicts if v.true_before]
+        if decision is Decision.MERGE and true_before and summary["fix_proven"]:
+            # With no fix proven the reason says so already.
+            reason += (f"; {len(true_before)} new test(s) pass on the old code too: {_first_few(true_before)}. "
+                       "Expected of one that guards what must not change; wrong for one meant to show the "
+                       "change, or copied from a bug. The gate cannot tell which: ask its author")
         steps = _next_steps(decision, verdicts, full_codes, args,
                             coverage_ratio=coverage_ratio, mutation=mutation_detail,
                             suite_compared=suite_compared,
@@ -2507,6 +2507,7 @@ def _main(argv: Optional[Sequence[str]] = None) -> int:
             "claims_total": summary["claims_total"],
             "claims_fixed": summary["claims_fixed"],
             "fix_proven": summary["fix_proven"],
+            "new_tests_true_before": true_before,
             "human_review": small_change,
             "claims": [_verdict_record(v) for v in verdicts],
             # None means "not measured", never "perfect".

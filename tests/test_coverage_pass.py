@@ -196,6 +196,13 @@ class TestASmallChangeCanBeRoutedToAPerson(unittest.TestCase):
         self.assertEqual(self._run(self.SMALL, 2, "fail")[0], 2)    # the default fails
         self.assertEqual(self._run("not json", 2, "review")[:2], (2, "review-required=false\n"))
 
+    def test_the_warning_says_what_was_not_asked_on_one_line(self):
+        """The patch is quoted there: it starts no workflow command of its own (4.3.0)."""
+        answer = json.dumps({"human_review": {"kind": "small_change", "why": "1 of 1; not tried at a.py:8\r\n::error::100% x"}})
+        printed = self._run(answer, 2, "review")[2]
+        self.assertIn("not tried at a.py:8%0D%0A::error::100%25 x", printed)
+        self.assertEqual(printed.count("\n"), 1)
+
     def test_an_unknown_mode_is_a_usage_error(self):
         code, written, printed = self._run(self.SMALL, 2, "maybe")
         self.assertEqual(code, 3)

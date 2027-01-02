@@ -36,9 +36,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     with open(args.output, "a", encoding="utf-8") as out:
         out.write(f"review-required={'true' if required else 'false'}\n")
     if required and args.exit_code == EXIT_INCONCLUSIVE and args.mode == "review":
-        print("::warning title=AdversaryGate::human review required: every measurement held, "
-              "but the change is too small to measure the tests; a person must review it "
-              "before merging")
+        # The gate's own words: they name what it could not ask (4.3.0). They quote
+        # the patch, and a line break there would start another workflow command.
+        why = str(review.get("why") or "the change is too small to measure the tests")
+        for char, code in (("%", "%25"), ("\r", "%0D"), ("\n", "%0A")):
+            why = why.replace(char, code)
+        print(f"::warning title=AdversaryGate::human review required before merging: {why}")
         return 0
     return args.exit_code
 

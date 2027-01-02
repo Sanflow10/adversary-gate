@@ -11,8 +11,8 @@ Duas regras que este arquivo obedece, e que valem mais que o formato:
    release, e este projeto já sofreu com README dizendo uma coisa e pacote
    dizendo outra (ver [`docs/AUDITORIA_CONFRONTO_v2.0.2.md`](docs/AUDITORIA_CONFRONTO_v2.0.2.md)).
 
-Versions before 4.2.1 are unsupported, except 3.0.23, which has the same
-security fixes with the 3.x defaults. The sections below are history.
+Versions before 4.3.0 are unsupported. 3.0.23 has the security fixes of 4.2.1
+with the 3.x defaults, and none of those of 4.3.0. The sections below are history.
 
 Versions before 3.0.4 are no longer distributed: their tags, GitHub Releases
 and PyPI files were removed, so the routes the sections below name for them
@@ -32,6 +32,107 @@ then the routes varied: `2.0.0`, `2.0.1` and `2.1.0` went up by API token, and
 the Release workflow uploaded by token whenever `PYPI_API_TOKEN` existed.
 
 ---
+
+## [4.3.0] — 2027-01-02
+
+**Before upgrading.** More honest patches stop at `INCONCLUSIVE` than with
+4.2.1. The gate now asks for a test in places where it used to say nothing, and
+everyday changes run into that when no claim looks at them:
+
+- a new `log.debug(...)` above an older log line, or a new `add_argument` above
+  an older one;
+- a new call on a line of its own that no claim reaches, such as
+  `log.warning(...)` in an `except`;
+- a value added to the text of an error, or `encoding=` added to an `open`;
+- a new label or title, or a limit tested only far from it;
+- an `assert` added or changed in the product, tested or not;
+- a large table written inside a `return`, which can need more mutants than
+  `--mutation-max` allows. The Action has no input for that: split the change,
+  or run the CLI;
+- a condition written another way. If it answers the same everywhere, there is
+  no test to write, and a person confirms it.
+
+How often, in our own runs on real commits from four small Python libraries:
+
+- with the default settings, 4.2.1 answered `MERGE` to 4 of 74. 4.3.0 ran on
+  those 4 and merged them all. That is too few to give a rate;
+- 28 of the 70 that 4.2.1 stopped or blocked ran on 4.3.0 too. No decision
+  changed, and 9 got at least one more request. In 4 of those 9 the line asked
+  about made no difference on any input we tried;
+- with `--census-min-mutants 1`, on 18 of the 74 picked because that flag could
+  merge them, 4.2.1 merged 14 and 4.3.0 stopped one of those, for a case its
+  tests had left out. Both merged one commit that was wrong, and that its
+  project reverted a week later. The Action has no input for this flag.
+
+Every one of those commits came with a new test, and 68 of the 74 are from two
+of the libraries. We have not measured commits sent without a test, nor a
+project where the gate merges more often than this, which has more to lose.
+
+The gate has no place to record that a person confirmed a change: the step
+stays red, and someone allowed to bypass the check merges it. If you use `small-change:
+review`, a small patch that passed the step with a warning can now fail it.
+
+`INCONCLUSIVE` does not say the patch is wrong. It says the gate could not show
+that the tests check the change, and `reason` says why. Whoever uses `@v4` gets
+this without choosing it. To wait, install `==4.2.1`, or pin the Action to that
+release's commit:
+`uses: Sanflow10/adversary-gate@0cd7db2fff36ef9ea4b998b22159f93cd4fddb7a # v4.2.1`.
+It still gives the wrong merges listed under Fixed, and gets no more fixes.
+
+The mutation step can take longer: the new questions have a ceiling of
+`--mutation-max` of their own, beside the old one. Check the timeout of the job.
+
+For a script that reads the JSON: no field was renamed or taken out, but
+`mutation.mutants` and `mutation.survivors` now include questions that
+`mutants_counted` leaves out (they carry `beside: true` or `second_try: true`), `mutants_needed`
+covers them too, and `fix_proven` can be `false` where it was `true`, when the
+new test only stopped on a name the old code did not have.
+
+### Fixed
+
+- **A line no claim notices is not outweighed by the tested code beside it.** A
+  special case for one user, written on lines of its own, could merge when the
+  rest of the patch was well tested.
+- **Three ways of leaving an older `assert`, `raise` or call in the file and
+  taking away what it stopped are undone, and a claim has to notice:** returning
+  before it, putting a condition around it, and changing the name it reads. There
+  are others: read what a patch puts around a check.
+- **A line that decides something is put back as it was when it can be.** `return user ==
+  "root"` made `return True`, or `is None` made `not n`, needs a claim that tells
+  the two apart. Not every shape is: SECURITY.md says which are not.
+- **A claim that only stopped on a missing name noticed nothing.** A deleted
+  assignment is asked again with its value `None`; a new test that fails on the
+  old code only because a name is not there yet no longer proves a fix, in the
+  shapes the gate knows.
+- **What `python -O` leaves out goes to a person.** An `assert` the patch adds or
+  changes in the product, and code under `__debug__`.
+- **An error the patch starts to discard usually goes to a person** when no claim asks
+  for it.
+- **An `if` the patch adds needs a claim for who it leaves out**, when it has no
+  `else`. An exception for one user around an older check could merge with that
+  user never asked about.
+- **A string or number the patch decides by is changed for another, and a claim
+  has to notice.** Not in every shape: read new lists and tables too. This
+  also stops honest patches that 4.2.1 merged: a new title nobody reads in a
+  test, or a limit tested only far from it.
+- **The old line put back no longer answers for the new one.** A claim that
+  tells the two apart may never have tried the limit the patch wrote. A line
+  whose other mutants all stop the import is still not asked about. This also
+  stops an honest `>` whose `>=` gives the same answer, which no test tells
+  apart: a person confirms it.
+
+### Changed
+
+- **The Action's `small-change: review` warning gives the gate's own reason**,
+  with what it could not ask, in place of a fixed "every measurement held".
+- **New tests the gate judged that already passed on the old code are listed**
+  (`new_tests_true_before`). They may guard, or hold a bug in place; the gate
+  cannot tell and does not guess.
+- **A `MERGE` says more of what it did not see.** Its reason names the changed
+  lines the gate tried and no claim told from the old ones, and an answer to a
+  tested value that is written in the code.
+- **`next_steps` can say `raise_instead`:** a check written as an `assert` goes
+  away under `python -O`, and an `if` with a `raise` does not.
 
 ## [4.2.1] — 2026-12-28
 
